@@ -843,11 +843,19 @@ _fm_recovery_marker_begin_handling() {
   fm_lock_release "$lock"
 }
 
-fm_recovery_marker_snapshot() {
-  local marker=$1 lock
+# An optional <max-seconds> bounds the marker-lock acquire for a read-only
+# caller that must refuse rather than block - the watcher's own-queue poll,
+# which runs unattended for hours and re-reads the marker every cycle anyway.
+# Omitting it keeps the unbounded wait every mutation-critical caller relies on.
+fm_recovery_marker_snapshot() {  # <marker> [max-seconds]
+  local marker=$1 bound=${2:-} lock
   FM_RECOVERY_MARKER_TOKEN=
   lock="${marker}.lock"
-  fm_lock_acquire_wait "$lock" || return 1
+  if [ -n "$bound" ]; then
+    fm_lock_acquire_wait_max "$lock" "$bound" || return 1
+  else
+    fm_lock_acquire_wait "$lock" || return 1
+  fi
   fm_recovery_marker_read "$marker" || true
   fm_lock_release "$lock"
 }

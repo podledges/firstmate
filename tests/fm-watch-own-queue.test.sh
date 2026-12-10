@@ -15,6 +15,12 @@
 # poll from becoming a timer or a re-close loop, so each is asserted against a
 # watcher that is given several complete poll cycles to misbehave in.
 #
+# The last cases pin the degradation instead. This watcher runs unattended for
+# hours, so a marker it cannot read and either lock it cannot take must leave
+# the cycle polling with one diagnostic - never wedge it inside the tick, never
+# touch the queue or the watermark on the way past, and never stay latched on a
+# cause that has since cleared.
+#
 # Sibling suites: fm-watch-recovery-loop.test.sh owns the once-per-generation
 # announcement, fm-watch-triage.test.sh the signal/stale classification, and
 # fm-wake-queue.test.sh the durable queue and acknowledgement contract.
@@ -104,16 +110,55 @@ present_only() {  # <state>
 }
 
 # Present AND acknowledge, so the rows are consumed and the episode retired.
+# The acknowledgement itself is wake-helpers.sh's ack_drain_err, the harness's
+# single definition of the WAKE_ACK_REQUIRED contract.
 present_and_ack() {  # <state>
-  local state=$1 err sequence generation
+  local state=$1 err rc
   err="$state/.test-drain.err"
-  FM_STATE_OVERRIDE="$state" "$DRAIN" >/dev/null 2> "$err" || return 1
-  sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' "$err")
-  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$err")
+  FM_STATE_OVERRIDE="$state" "$DRAIN" >/dev/null 2> "$err" || { rm -f "$err"; return 1; }
+  ack_drain_err "$state" "$err" >/dev/null 2>&1
+  rc=$?
   rm -f "$err"
-  [ -n "$sequence" ] && [ -n "$generation" ] || return 1
-  FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" \
-    --recovery-generation "$generation" >/dev/null 2>&1
+  return "$rc"
+}
+
+# Hold <lock> from a live foreign process until <release-flag> appears, then
+# release it cleanly and exit. Sets LOCK_HOLDER_PID. Releasing on a flag rather
+# than on a kill keeps these cases about the poll's own bounded acquire and
+# never leans on the lock library's stale-owner reclaim. 0 once the lock is
+# demonstrably held, 1 if the holder never took it.
+hold_lock_bg() {  # <state> <lock> <held-flag> <release-flag>
+  local state=$1 lock=$2 held=$3 release=$4 i=0
+  FM_STATE_OVERRIDE="$state" bash -c '
+    # shellcheck disable=SC1090,SC1091
+    . "$1"
+    fm_lock_acquire_wait "$2" || exit 1
+    : > "$3"
+    while [ ! -e "$4" ]; do sleep 0.1; done
+    fm_lock_release "$2"
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$lock" "$held" "$release" &
+  LOCK_HOLDER_PID=$!
+  while [ "$i" -lt 100 ]; do
+    [ -e "$held" ] && return 0
+    sleep 0.1
+    i=$((i + 1))
+  done
+  kill "$LOCK_HOLDER_PID" 2>/dev/null || true
+  return 1
+}
+
+# Let the foreign holder go and wait for its clean release.
+release_held_lock() {  # <release-flag>
+  : > "$1"
+  wait "$LOCK_HOLDER_PID" 2>/dev/null || true
+}
+
+# Count this home's own-queue triage diagnostics.
+own_queue_diagnostics() {  # <state>
+  local n
+  n=$(grep -c 'own-queue poll' "$1/.watch-triage.log" 2>/dev/null || true)
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  printf '%s\n' "$n"
 }
 
 # T1: the defect itself. A check row appended while the watcher is parked and
@@ -328,10 +373,7 @@ test_unreadable_marker_degrades_with_one_diagnostic() {
     || fail "an unreadable recovery marker ended the watcher cycle: $(cat "$out")"
   [ ! -s "$out" ] \
     || { reap "$pid"; fail "an unreadable marker produced a wake: $(cat "$out")"; }
-  diagnostics=$(grep -c 'own-queue poll' "$state/.watch-triage.log" 2>/dev/null || true)
-  case "$diagnostics" in
-    ''|*[!0-9]*) diagnostics=0 ;;
-  esac
+  diagnostics=$(own_queue_diagnostics "$state")
   [ "$diagnostics" -ge 1 ] \
     || { reap "$pid"; fail "the unreadable marker was swallowed without a diagnostic"; }
   [ "$diagnostics" -le 2 ] \
@@ -384,6 +426,119 @@ test_self_enqueued_signal_is_not_redelivered() {
   pass "a row the watcher enqueued for its own close is never re-delivered"
 }
 
+# T8: a queue lock a live foreign process still holds must time the poll's own
+# acquire out, not park the cycle inside it. An unattended watcher that blocks
+# here stops scanning signals, stale panes and checks entirely - the wedge this
+# poll must never introduce - so the case asserts whole poll cycles keep
+# completing, that the cause is said once rather than once per second, that the
+# holder's lock is left alone, and that the poll resumes ordinary delivery as
+# soon as the lock is free.
+test_held_queue_lock_degrades_then_recovers() {
+  local dir state fakebin out pid rc diagnostics held_pid
+  dir=$(make_case own-queue-queue-lock)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  # An empty queue, so the only acquirer of this lock in the cycles under test
+  # is the own-queue poll itself: procevent_surface_queued, the other poll that
+  # takes it, returns before acquiring when the queue is empty.
+  : > "$state/.wake-queue"
+  successor_bg "$state" "$fakebin" "$out"
+  pid=$!
+  # The holder takes the lock only once the watcher is IN its poll loop. A
+  # watcher still arming takes this lock unbounded in its recovery arm-check,
+  # which is the pre-poll path this poll must not be confused with.
+  wait_poll_cycle "$state" "$pid" || fail "the watcher exited before it reached its poll loop: $(cat "$out")"
+  hold_lock_bg "$state" "$state/.wake-queue.lock" "$dir/held" "$dir/release" \
+    || { reap "$pid"; fail "the foreign holder never took the queue lock"; }
+  held_pid=$LOCK_HOLDER_PID
+
+  survives_cycles "$state" "$pid" 3 \
+    || { release_held_lock "$dir/release"; fail "the watcher blocked inside the tick on a foreign-held queue lock: $(cat "$out")"; }
+  [ ! -s "$out" ] \
+    || { release_held_lock "$dir/release"; reap "$pid"; fail "a skipped tick produced a wake: $(cat "$out")"; }
+  diagnostics=$(own_queue_diagnostics "$state")
+  [ "$diagnostics" -eq 1 ] \
+    || { release_held_lock "$dir/release"; reap "$pid"; fail "the queue-lock cause logged $diagnostics lines across three cycles instead of one"; }
+  [ "$(cat "$state/.wake-queue.lock/pid" 2>/dev/null || true)" = "$held_pid" ] \
+    || { release_held_lock "$dir/release"; reap "$pid"; fail "the poll took or broke the foreign holder's lock"; }
+
+  release_held_lock "$dir/release"
+  append_wake "$state" check "inbox:cap-8" "check: captain inbox note cap-8" \
+    || { reap "$pid"; fail "could not append the durable row once the lock was free"; }
+  wait_for_exit "$pid" 200
+  rc=$?
+  [ "$rc" -ne 124 ] \
+    || fail "the poll never resumed delivering after its acquire had timed out"
+  [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of delivering a wake"
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T8_DIAGNOSTIC=%s WAKE=%s\n' \
+      "$(grep 'own-queue poll' "$state/.watch-triage.log" | head -1)" "$(tr '\n' ' ' < "$out")"
+  fi
+  pass "a foreign-held queue lock degrades the poll for one diagnostic and recovers"
+}
+
+# T9: the same for the recovery marker lock, which this poll takes underneath
+# the queue lock - and with a row already in the queue, so the case also pins
+# that giving up on a tick touches nothing: the row stays queued for the drain
+# and the watermark stays where the delivered close left it.
+test_held_marker_lock_degrades_without_touching_the_queue() {
+  local dir state fakebin out pid rc diagnostics mark
+  dir=$(make_case own-queue-marker-lock)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  # A first cycle delivers a row, so the watcher under test starts on a
+  # non-empty queue - the only state in which the marker is read at all.
+  successor_bg "$state" "$fakebin" "$dir/first.out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || fail "the first watcher exited before the row was appended"
+  append_wake "$state" check "inbox:cap-9" "check: captain inbox note cap-9" \
+    || { reap "$pid"; fail "could not append the durable row"; }
+  wait_for_exit "$pid" 100
+  rc=$?
+  [ "$rc" -eq 0 ] || fail "the first watcher did not deliver the row (status $rc)"
+  mark=$(cat "$state/.wake-queue.delivered" 2>/dev/null || true)
+  [ -n "$mark" ] || fail "the delivered close recorded no watermark, so a skip could not be told from one"
+
+  successor_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" \
+    || fail "the watcher exited before it reached its poll loop: $(cat "$out")"
+  hold_lock_bg "$state" "$state/.watcher-down.lock" "$dir/held" "$dir/release" \
+    || { reap "$pid"; fail "the foreign holder never took the recovery marker lock"; }
+
+  survives_cycles "$state" "$pid" 3 \
+    || { release_held_lock "$dir/release"; fail "the watcher blocked inside the tick on a foreign-held marker lock: $(cat "$out")"; }
+  [ ! -s "$out" ] \
+    || { release_held_lock "$dir/release"; reap "$pid"; fail "a tick that could not read the marker produced a wake: $(cat "$out")"; }
+  diagnostics=$(own_queue_diagnostics "$state")
+  [ "$diagnostics" -eq 1 ] \
+    || { release_held_lock "$dir/release"; reap "$pid"; fail "the marker-lock cause logged $diagnostics lines across three cycles instead of one"; }
+  grep -q 'inbox:cap-9' "$state/.wake-queue" \
+    || { release_held_lock "$dir/release"; reap "$pid"; fail "the skipped tick consumed the queued row"; }
+  [ "$(cat "$state/.wake-queue.delivered" 2>/dev/null || true)" = "$mark" ] \
+    || { release_held_lock "$dir/release"; reap "$pid"; fail "the skipped tick moved the watermark it never read the marker for"; }
+
+  # Once the marker is readable again the poll must deliver the next row, not
+  # stay latched on the cause it already reported.
+  release_held_lock "$dir/release"
+  append_wake "$state" check "inbox:cap-10" "check: captain inbox note cap-10" \
+    || { reap "$pid"; fail "could not append the durable row once the lock was free"; }
+  wait_for_exit "$pid" 200
+  rc=$?
+  [ "$rc" -ne 124 ] \
+    || fail "the poll never resumed delivering after its marker acquire had timed out"
+  [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of delivering a wake"
+  grep -q "$(printf '\tcheck\tinbox:cap-9\t')" "$state/.wake-queue" \
+    || fail "the poll consumed or rewrote a durable row instead of leaving it for the drain"
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T9_DIAGNOSTIC=%s MARK=%s WAKE=%s\n' \
+      "$(grep 'own-queue poll' "$state/.watch-triage.log" | head -1)" "$mark" "$(tr '\n' ' ' < "$out")"
+  fi
+  pass "a foreign-held marker lock skips the tick without touching the queue or watermark"
+}
+
 test_pending_row_closes_the_cycle
 test_empty_queue_never_closes_the_cycle
 test_acknowledged_row_never_closes_the_cycle
@@ -391,3 +546,5 @@ test_in_flight_row_does_not_reclose
 test_row_arriving_during_handling_still_closes
 test_unreadable_marker_degrades_with_one_diagnostic
 test_self_enqueued_signal_is_not_redelivered
+test_held_queue_lock_degrades_then_recovers
+test_held_marker_lock_degrades_without_touching_the_queue
