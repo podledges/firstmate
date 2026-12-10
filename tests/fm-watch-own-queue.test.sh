@@ -547,6 +547,61 @@ test_failed_delivery_leaves_the_row_uncovered() {
   pass "a wake whose write failed leaves its row uncovered for the next cycle"
 }
 
+# T13: a watermark that can NEVER be written must say so. own_queue_mark_delivered
+# refuses permanently when the mark is present as a directory or a symlink, and
+# equally when the state directory is unwritable or full. The delivered close is
+# the only writer, so each watcher generation then delivers the same row, exits,
+# fails to record it, and the next generation delivers it again.
+#
+# What this catches: that repeat happening in silence, with nothing naming the
+# cause. The captain's standing constraint is that no unnecessary messages are
+# produced, so an unexplained wake at every turn end is exactly what he would
+# otherwise have to diagnose by hand. A directory is used rather than a mode
+# change so the case is honest as root and on filesystems that ignore modes.
+#
+# The row must also still be DELIVERED rather than lost: a watermark that cannot
+# be written is a duplicate-wake problem, never a dropped-row one.
+test_unwritable_watermark_names_itself_once_per_generation() {
+  local dir state fakebin pid rc mark
+  dir=$(make_case own-queue-unwritable-mark)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  mark="$state/.wake-queue.delivered"
+  mkdir "$mark" || fail "could not make the watermark permanently unwritable"
+  append_wake "$state" check "inbox:cap-15" "check: captain inbox note cap-15" \
+    || fail "could not append the durable row"
+
+  successor_bg "$state" "$fakebin" "$dir/first.out"
+  pid=$!
+  wait_for_exit "$pid" 200
+  rc=$?
+  [ "$rc" -ne 124 ] || fail "the row was never delivered when the watermark could not be written"
+  [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of delivering the row"
+  grep -q '^check: ' "$dir/first.out" \
+    || fail "the close carried no actionable check reason: $(cat "$dir/first.out")"
+  [ -d "$mark" ] || fail "the close replaced the unwritable watermark, so it was never unwritable"
+  [ "$(own_queue_diagnostics "$state")" -eq 1 ] \
+    || fail "the first generation left $(own_queue_diagnostics "$state") diagnostics instead of naming the cause once"
+
+  # The documented consequence: the same row returns once per generation, and
+  # each generation names the cause exactly once rather than staying silent.
+  successor_bg "$state" "$fakebin" "$dir/second.out"
+  pid=$!
+  wait_for_exit "$pid" 200
+  rc=$?
+  [ "$rc" -ne 124 ] || fail "the second generation did not re-deliver the row the watermark never covered"
+  [ "$rc" -eq 0 ] || fail "the second watcher closed with status $rc"
+  [ "$(own_queue_diagnostics "$state")" -eq 2 ] \
+    || fail "two generations left $(own_queue_diagnostics "$state") diagnostics instead of one each"
+  grep -q 'inbox:cap-15' "$state/.wake-queue" \
+    || fail "the row was consumed rather than left queued for the drain"
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T13_DIAGNOSTICS=%s LINE=%s\n' "$(own_queue_diagnostics "$state")" \
+      "$(grep 'own-queue poll' "$state/.watch-triage.log" | head -1)"
+  fi
+  pass "a watermark that can never be written names itself once per generation and still delivers"
+}
+
 # T11: a KNOWN, UNREMEDIED GAP, pinned as it actually behaves rather than as the
 # watermark rule alone would suggest.
 #
@@ -806,6 +861,7 @@ test_unreadable_marker_degrades_with_one_diagnostic
 test_unreadable_queue_degrades_with_one_diagnostic
 test_per_actor_leftover_row_is_not_delivered_while_handling
 test_failed_delivery_leaves_the_row_uncovered
+test_unwritable_watermark_names_itself_once_per_generation
 test_self_enqueued_signal_is_not_redelivered
 test_held_queue_lock_degrades_then_recovers
 test_held_marker_lock_degrades_without_touching_the_queue

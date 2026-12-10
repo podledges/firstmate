@@ -2709,8 +2709,11 @@ pr_poll_publish_release() {
 # poll takes still being held when its bounded acquire gives up, all leave
 # delivery to the next arm's recovery path. The queue is durable and
 # append-only, so a skipped tick neither loses nor acknowledges its row; the
-# next tick reads it again. A watermark the close could not write is the same
-# shape in the other direction: it costs one re-delivered wake, never a row.
+# next tick reads it again. A watermark the close could not write never loses a
+# row either, and it is named by the same one-line-per-process diagnostic: a
+# transient failure costs one re-delivered wake, while a persistent one
+# re-delivers once per watcher generation until the mark becomes writable or
+# the row is drained and acknowledged.
 OWN_QUEUE_DELIVERED_MARK="$STATE/.wake-queue.delivered"
 
 # Seconds this poll's own two acquires - the queue lock, and the recovery
@@ -2777,13 +2780,20 @@ own_queue_mark_delivered() {  # <seq>
 # uses, for the same reason: this runs inside the EXIT trap of a watcher that
 # may have been TERM'd, so a live foreign lock holder must never strand it
 # there. A close is never failed over its own bookkeeping either, and a missed
-# write costs one re-delivered wake on the next cycle, never a lost row.
+# write never loses a row. A transient miss costs one re-delivered wake on the
+# next cycle. A persistent one - $STATE unwritable or full, or the mark present
+# as a directory or symlink, which own_queue_mark_delivered's guard rejects on
+# every call - returns the same wake once per watcher generation until the mark
+# becomes writable or the row is drained and acknowledged, so the cause is
+# named once per process like every other degradation cause.
 own_queue_mark_delivered_close() {
   local head
   fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" "$CLEANUP_LOCK_BOUND" || return 0
   head=$(own_queue_head_seq_locked)
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-  own_queue_mark_delivered "$head" || true
+  if ! own_queue_mark_delivered "$head"; then
+    own_queue_diagnose mark-write "the delivered-sequence record could not be written" || true
+  fi
 }
 
 own_wake_queue_tick() {
