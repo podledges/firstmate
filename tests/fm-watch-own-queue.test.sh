@@ -734,6 +734,117 @@ test_close_diagnostic_is_not_swallowed_by_the_tick() {
   pass "the close's own diagnostic is never swallowed by the tick's"
 }
 
+# T16: a lost sequence counter must not silence the backlog behind it.
+#
+# state/.wake-queue.seq is written by truncate-then-write, so a kill or power
+# loss in that window leaves it empty while the queue keeps its rows. Deriving
+# the next sequence from that counter alone would restart at 1 underneath rows
+# 1..N that are still queued, so the head - the highest queued sequence - would
+# not move, the watermark would still equal it, and the poll would read the new
+# row as covered. The oracle is the queue record's own contract, which every
+# reader relies on: a sequence is a frontier, so an append must never mint one
+# at or below a row already queued.
+#
+# What this catches: exactly the unbounded wait this change exists to remove, at
+# its worst scale - old-head-many captain notes silenced, not one. The case
+# appends several rows after the loss for that reason; a single-append case
+# would pass against a defect that swallows the next N.
+test_lost_sequence_counter_does_not_silence_the_backlog() {
+  local dir state fakebin out pid rc head mark s1 s2 s3 n
+  dir=$(make_case own-queue-lost-seq)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  for n in 20 21 22 23 24; do
+    append_wake "$state" check "inbox:cap-$n" "check: captain inbox note cap-$n" \
+      || fail "could not append the backlog row cap-$n"
+  done
+  head=$(queued_seq_for_key "$state" "inbox:cap-24")
+  [ -n "$head" ] && [ "$head" -ge 5 ] \
+    || fail "the fixture did not build a backlog with a head above 4 (head $head)"
+
+  # One close covers the whole backlog, leaving the watermark at its head.
+  successor_bg "$state" "$fakebin" "$dir/first.out"
+  pid=$!
+  wait_for_exit "$pid" 200
+  rc=$?
+  [ "$rc" -eq 0 ] || fail "the first watcher did not deliver the backlog (status $rc)"
+  mark=$(delivered_mark "$state")
+  [ "$mark" = "$head" ] \
+    || fail "the close left the watermark at $mark instead of the backlog head $head"
+  grep -q 'inbox:cap-20' "$state/.wake-queue" \
+    || fail "the backlog was consumed, so nothing is left for a restarted sequence to hide behind"
+
+  # The counter is lost; the rows it numbered are still queued.
+  : > "$state/.wake-queue.seq"
+  append_wake "$state" check "inbox:cap-25" "check: captain inbox note cap-25" \
+    || fail "could not append the first row after the counter was lost"
+  append_wake "$state" check "inbox:cap-26" "check: captain inbox note cap-26" \
+    || fail "could not append the second row after the counter was lost"
+  append_wake "$state" check "inbox:cap-27" "check: captain inbox note cap-27" \
+    || fail "could not append the third row after the counter was lost"
+  s1=$(queued_seq_for_key "$state" "inbox:cap-25")
+  s2=$(queued_seq_for_key "$state" "inbox:cap-26")
+  s3=$(queued_seq_for_key "$state" "inbox:cap-27")
+  [ -n "$s1" ] && [ "$s1" -gt "$head" ] \
+    || fail "the first append after the lost counter took sequence $s1, at or below the queued head $head"
+  [ "$s2" -gt "$s1" ] && [ "$s3" -gt "$s2" ] \
+    || fail "sequences after the lost counter did not keep climbing ($s1, $s2, $s3)"
+
+  successor_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 200
+  rc=$?
+  [ "$rc" -ne 124 ] \
+    || fail "rows appended after a lost sequence counter were silenced behind the backlog"
+  [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of delivering: $(cat "$out")"
+  grep -q '^check: ' "$out" \
+    || fail "the close carried no actionable check reason: $(cat "$out")"
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T16_HEAD=%s MARK=%s AFTER_LOSS=%s,%s,%s WAKE=%s\n' \
+      "$head" "$mark" "$s1" "$s2" "$s3" "$(tr '\n' ' ' < "$out")"
+  fi
+  pass "rows appended after a lost sequence counter are not silenced behind the backlog"
+}
+
+# T17: the ordinary path is unchanged, and the queued head never drags a
+# sequence DOWN. After a drain acknowledges every row the queue is empty, so a
+# derivation that took the head alone would restart at 1 and collide with the
+# sequences the acknowledged rows used; the counter must still win. This is the
+# guard that the backlog rule above did not buy its property by regressing the
+# ordinary append, which is every append on a healthy home.
+test_drained_queue_keeps_the_counter_sequence() {
+  local dir state fakebin out pid rc first second
+  dir=$(make_case own-queue-drained-seq)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  append_wake "$state" check "inbox:cap-30" "check: captain inbox note cap-30" \
+    || fail "could not append the first row"
+  first=$(queued_seq_for_key "$state" "inbox:cap-30")
+  [ -n "$first" ] || fail "the first append recorded no sequence"
+  present_and_ack "$state" || fail "the drain did not present and acknowledge the row"
+  [ ! -s "$state/.wake-queue" ] \
+    || fail "the acknowledgement left rows queued, so this case would not test a drained queue"
+
+  append_wake "$state" check "inbox:cap-31" "check: captain inbox note cap-31" \
+    || fail "could not append after the drain"
+  second=$(queued_seq_for_key "$state" "inbox:cap-31")
+  [ -n "$second" ] && [ "$second" -gt "$first" ] \
+    || fail "an append onto a drained queue reused or lowered a sequence ($first then $second)"
+
+  successor_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 200
+  rc=$?
+  [ "$rc" -ne 124 ] || fail "the row appended onto a drained queue was never delivered"
+  [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of delivering: $(cat "$out")"
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T17_FIRST=%s SECOND=%s WAKE=%s\n' "$first" "$second" "$(tr '\n' ' ' < "$out")"
+  fi
+  pass "an append onto a drained queue keeps climbing from the counter"
+}
+
 # T11: a KNOWN, UNREMEDIED GAP, pinned as it actually behaves rather than as the
 # watermark rule alone would suggest.
 #
@@ -996,6 +1107,8 @@ test_failed_delivery_leaves_the_row_uncovered
 test_unwritable_watermark_names_itself_once_per_generation
 test_close_without_a_queue_names_no_cause
 test_close_diagnostic_is_not_swallowed_by_the_tick
+test_lost_sequence_counter_does_not_silence_the_backlog
+test_drained_queue_keeps_the_counter_sequence
 test_self_enqueued_signal_is_not_redelivered
 test_held_queue_lock_degrades_then_recovers
 test_held_marker_lock_degrades_without_touching_the_queue

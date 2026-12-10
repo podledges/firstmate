@@ -2689,12 +2689,18 @@ pr_poll_publish_release() {
 #   observed whole. An empty queue is silent, so nothing here closes on a timer
 #   or with nothing to report.
 # - The head is the HIGHEST queued sequence, so a row appended after a lingering
-#   lower one is never silenced behind it. A head BELOW the watermark has three
-#   causes: a lost sequence counter; fm_wake_queue_prune_task
-#   (bin/fm-wake-lib.sh) deleting a task's rows by key; and, routinely,
-#   per-actor acknowledgement - bin/fm-wake-drain.sh deletes only the rows the
-#   acking actor's eligible snapshot names, so a lower row the other actor owns
-#   survives a close that already moved the watermark past it. Every cause
+#   lower one is never silenced behind it. That rests on an append never minting
+#   a sequence at or below a queued row: fm_wake_append_locked
+#   (bin/fm-wake-lib.sh) takes the queued head into account for exactly that
+#   reason, so a sequence counter lost while rows are queued cannot restart
+#   underneath them. A counter lost while the queue is also empty does restart,
+#   unseen and harmlessly, because no row is left for a low sequence to hide
+#   behind. A head BELOW the watermark then has two causes:
+#   fm_wake_queue_prune_task (bin/fm-wake-lib.sh) deleting a task's rows by key,
+#   and, routinely, per-actor acknowledgement - bin/fm-wake-drain.sh deletes
+#   only the rows the acking actor's eligible snapshot names, so a lower row the
+#   other actor owns survives a close that already moved the watermark past it.
+#   Both causes
 #   leaves a head that merely differs from the watermark, so the wake below
 #   announces the lingering row a single time and the close that follows it
 #   re-anchors onto it - except after a per-actor ack, where the handling marker
@@ -2733,9 +2739,11 @@ OWN_QUEUE_DELIVERED_MARK="$STATE/.wake-queue.delivered"
 # procevent_surface_queued, whenever rows are queued, and - for a watcher that
 # is NOT a handling successor - resurface_after_downtime's arm check, on every
 # cycle and whatever the queue holds. The queue-lock bound therefore binds only
-# for the handling-successor shape, which returns from resurface_after_downtime
-# before either acquire; the marker-lock bound protects that same shape, which
-# is the one this poll targets.
+# for a handling successor whose queue was empty when procevent_surface_queued
+# ran: that shape acquires neither lock before the tick, because the procevent
+# scan returns on an empty queue and resurface_after_downtime returns for a
+# handling successor. The marker-lock bound protects that same shape, which is
+# the one this poll targets.
 OWN_QUEUE_LOCK_BOUND=2
 
 # One triage line per distinct cause per watcher process. A cause that recurs
