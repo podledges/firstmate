@@ -194,6 +194,17 @@ The recovery-episode contract below owns once-per-generation announcement.
 A handling successor does not re-announce.
 It enters its poll loop immediately and keeps scanning signals, stale panes, and checks.
 
+Those scans cover events the watcher observes itself, so the poll loop also observes its own home's queue (`own_wake_queue_tick` in `bin/fm-watch.sh`).
+A row another process appends - a captain inbox note, a sibling script - closes no cycle, and a handling successor never re-runs the recovery check that would have.
+Each cycle therefore reads the queue and the marker together under the queue lock, after the recovery owner above has had its refusal.
+
+What separates new work from work already on its way is one durable watermark, `state/.wake-queue.delivered`, holding the highest queue sequence a delivered close covered.
+A close means a wake reached its actor and that actor drains the whole queue, so every row queued at that moment is covered; the watermark is written by any delivered close (`watcher_cleanup`, bounded by the same cleanup lock bound as the downtime marker) as well as by the poll itself.
+The poll closes only above that watermark, which is also what bounds re-closing without a timer: a close exits the process and leaves the watermark at the queue's head, so one row closes one cycle.
+An episode reading `*:handling:*` is silent because an arm confirmed a turn is working it, an acknowledged row is gone from the queue entirely, and a watermark ahead of the queue head is re-anchored rather than left to silence the poll after a lost sequence counter.
+An empty queue, an unreadable marker, an unavailable lock, and an unwritable watermark are all silent; the last three add one bounded triage-log diagnostic per cause and leave delivery to the next arm's recovery path.
+Nothing here writes the queue, mints an episode, or changes the acknowledgement contract.
+
 ### Manual recovery and other harnesses
 
 - The model no longer re-arms after ordinary wakes.
@@ -464,6 +475,14 @@ They also prove that a legacy or handoff-phase watcher marker from an absent rep
 
 - The once-per-generation announcement bound with the real Pi extension against a refused handling handshake.
 - A handling successor that must surface a real crew event instead of going blind.
+
+`tests/fm-watch-own-queue.test.sh` covers the poll of the watcher's own queue:
+
+- A row appended while the watcher is parked and idle closes the cycle on its own cadence.
+- A row appended during a handling turn closes the cycle too, because it is new work rather than the work being handled.
+- An empty queue, an acknowledged row, and a row whose wake is already in flight each stay silent across several complete poll cycles.
+- A row the watcher enqueued for its own close is never re-delivered by the successor, which is what keeps an ordinary signal wake and a supervision host pass-through from waking twice.
+- An unreadable recovery marker leaves the cycle polling with one bounded diagnostic rather than a repeated one.
 
 `tests/fm-watch-triage.test.sh` proves TERM stops a watcher blocked inside a poll's pane capture and still releases its lock and records an acknowledgeable stop.
 It also exercises a single TERM with a live foreign downtime-marker lock holder, retained stale singleton and subsequent arm-style recovery, including decimal `08` and zero `00` cleanup bounds.

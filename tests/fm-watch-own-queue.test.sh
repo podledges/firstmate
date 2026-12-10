@@ -1,0 +1,393 @@
+#!/usr/bin/env bash
+# tests/fm-watch-own-queue.test.sh - the watcher's poll of its OWN home's wake
+# queue (bin/fm-watch.sh own_wake_queue_tick).
+#
+# A durable wake row appended by a process other than the watcher - a captain
+# inbox note, a sibling script - publishes a fresh pending downtime episode but
+# never closes the running cycle. A handling successor also never re-runs its
+# recovery check (resurface_after_downtime returns immediately for one), so
+# before this poll such a row surfaced only when some unrelated fleet event
+# happened to close the watcher. On a quiet machine that wait was unbounded.
+#
+# The cases below pin the delivery AND the three silences that keep it
+# event-driven: an empty queue, an acknowledged row, and a row whose delivery is
+# already in flight must never close a cycle. Each silence is what stops the
+# poll from becoming a timer or a re-close loop, so each is asserted against a
+# watcher that is given several complete poll cycles to misbehave in.
+#
+# Sibling suites: fm-watch-recovery-loop.test.sh owns the once-per-generation
+# announcement, fm-watch-triage.test.sh the signal/stale classification, and
+# fm-wake-queue.test.sh the durable queue and acknowledgement contract.
+set -u
+
+# shellcheck source=tests/wake-helpers.sh
+. "$(dirname "${BASH_SOURCE[0]}")/wake-helpers.sh"
+
+WATCH="$ROOT/bin/fm-watch.sh"
+DRAIN="$ROOT/bin/fm-wake-drain.sh"
+
+TMP_ROOT=$(fm_test_tmproot fm-watch-own-queue)
+
+# Portable mtime in epoch seconds (same reader fm-watch-triage.test.sh uses).
+file_mtime() {
+  if [ "$(uname)" = Darwin ]; then stat -f %m "$1" 2>/dev/null; else stat -c %Y "$1" 2>/dev/null; fi
+}
+
+# Wait until <pid>'s watcher has completed a whole poll cycle, or exited first.
+# The liveness beacon is touched at the TOP of every poll, so this drops any
+# existing beacon, waits for THIS watcher to write a fresh one, then waits for
+# that one to advance - and the whole cycle in between is what the caller's
+# assertions describe. A fixed sleep would instead let a loaded machine reap the
+# watcher before the cycle under test ever ran, passing every silence assertion
+# vacuously. 0 if still alive after a completed cycle, 1 if it exited.
+wait_poll_cycle() {  # <state> <pid> [limit-ticks]
+  local state=$1 pid=$2 limit=${3:-300} beat first now i=0
+  beat="$state/.last-watcher-beat"
+  rm -f "$beat"
+  first=""
+  while [ "$i" -lt "$limit" ]; do
+    kill -0 "$pid" 2>/dev/null || return 1
+    first=$(file_mtime "$beat")
+    [ -n "$first" ] && break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  while [ "$i" -lt "$limit" ]; do
+    kill -0 "$pid" 2>/dev/null || return 1
+    now=$(file_mtime "$beat")
+    if [ -n "$now" ] && [ "$now" != "$first" ]; then
+      return 0
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# Give a watcher <count> complete poll cycles to close; 0 if it stayed alive
+# through all of them, 1 as soon as one ends with the process gone.
+survives_cycles() {  # <state> <pid> <count>
+  local state=$1 pid=$2 count=$3 i=0
+  while [ "$i" -lt "$count" ]; do
+    wait_poll_cycle "$state" "$pid" || return 1
+    i=$((i + 1))
+  done
+  return 0
+}
+
+# Start a watcher in the shape the Claude Stop hook starts one: a handling
+# successor, whose predecessor's wake is already on its way to the model. This
+# is the configuration the captain's machine runs and the one that never
+# re-checks its own queue, so every case here uses it.
+successor_bg() {  # <state> <fakebin> <out>
+  local state=$1 fakebin=$2 out=$3
+  shift 3
+  PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_SECONDMATE_LIVENESS_SECS=99999999 FM_WATCH_HANDLING_SUCCESSOR=1 \
+    "$@" "$WATCH" > "$out" &
+}
+
+reap() {
+  local rc
+  kill "$1" 2>/dev/null || true
+  wait_for_exit "$1" 100
+  rc=$?
+  [ "$rc" -ne 124 ] || fail "watcher pid $1 ignored TERM"
+  return 0
+}
+
+# Present the queue without acknowledging it, exactly as a drain that the model
+# never finished would leave it.
+present_only() {  # <state>
+  FM_STATE_OVERRIDE="$1" "$DRAIN" >/dev/null 2>&1 || true
+}
+
+# Present AND acknowledge, so the rows are consumed and the episode retired.
+present_and_ack() {  # <state>
+  local state=$1 err sequence generation
+  err="$state/.test-drain.err"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" >/dev/null 2> "$err" || return 1
+  sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' "$err")
+  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$err")
+  rm -f "$err"
+  [ -n "$sequence" ] && [ -n "$generation" ] || return 1
+  FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" \
+    --recovery-generation "$generation" >/dev/null 2>&1
+}
+
+# T1: the defect itself. A check row appended while the watcher is parked and
+# idle must close the cycle on the watcher's own cadence. Without the own-queue
+# poll this watcher polls on forever and the row waits for an unrelated event,
+# so this case fails by timing out rather than by a wrong reason.
+test_pending_row_closes_the_cycle() {
+  local dir state fakebin out pid rc
+  dir=$(make_case own-queue-pending)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  successor_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" \
+    || fail "the watcher exited before a row was ever appended: $(cat "$out")"
+  [ ! -s "$out" ] \
+    || { reap "$pid"; fail "the watcher produced a wake before any row existed: $(cat "$out")"; }
+
+  append_wake "$state" check "inbox:cap-1" "check: captain inbox note cap-1" \
+    || { reap "$pid"; fail "could not append the durable row"; }
+
+  wait_for_exit "$pid" 100
+  rc=$?
+  [ "$rc" -ne 124 ] \
+    || fail "a queued, unacknowledged row never closed the watcher cycle; it still waits for an unrelated event"
+  [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of delivering a wake"
+  grep -q '^check: ' "$out" \
+    || fail "the close carried no actionable check reason: $(cat "$out")"
+  grep -q "$(printf '\tcheck\tinbox:cap-1\t')" "$state/.wake-queue" \
+    || fail "the poll consumed or rewrote the durable row instead of leaving it for the drain"
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T1_WAKE_REASON=%s\n' "$(tr '\n' ' ' < "$out")"
+    printf 'T1_QUEUE_ROW=%s\n' "$(tail -1 "$state/.wake-queue")"
+  fi
+  pass "a queued unacknowledged row closes the watcher cycle on its own cadence"
+}
+
+# T2: event-driven only. An empty queue must stay silent through several whole
+# cycles. This is what a poll that closed on elapsed time, or on the mere
+# existence of the queue file, would fail - the captain rejected anything that
+# produces a message with nothing to report.
+test_empty_queue_never_closes_the_cycle() {
+  local dir state fakebin out pid
+  dir=$(make_case own-queue-empty)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  # The queue file exists and is empty, the state a drained home is left in.
+  : > "$state/.wake-queue"
+  successor_bg "$state" "$fakebin" "$out"
+  pid=$!
+  survives_cycles "$state" "$pid" 4 \
+    || fail "an empty queue closed the watcher cycle: $(cat "$out")"
+  [ ! -s "$out" ] \
+    || { reap "$pid"; fail "an empty queue produced a wake: $(cat "$out")"; }
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T2_CYCLES_SILENT=4 QUEUE_BYTES=%s\n' "$(wc -c < "$state/.wake-queue" | tr -d ' ')"
+  fi
+  reap "$pid"
+  pass "an empty queue stays silent across four complete poll cycles"
+}
+
+# T3: an acknowledged row is finished work. After the drain consumed its rows
+# and retired the episode, a watcher started on that state must stay silent -
+# a poll keyed on "a recovery marker exists" or "the queue file exists" would
+# wake the captain for work he already handled.
+test_acknowledged_row_never_closes_the_cycle() {
+  local dir state fakebin out pid marker
+  dir=$(make_case own-queue-acked)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  marker="$state/.watcher-down"
+  append_wake "$state" check "inbox:cap-2" "check: captain inbox note cap-2" \
+    || fail "could not append the durable row"
+  present_and_ack "$state" || fail "the drain did not present and acknowledge the row"
+  grep -q 'inbox:cap-2' "$state/.wake-queue" 2>/dev/null \
+    && fail "the acknowledgement did not consume the row, so this case would not test acknowledgement"
+  case "$(cat "$marker" 2>/dev/null || true)" in
+    acked:*) ;;
+    *) fail "the acknowledgement did not retire the episode (marker: $(cat "$marker" 2>/dev/null || true))" ;;
+  esac
+
+  successor_bg "$state" "$fakebin" "$out"
+  pid=$!
+  survives_cycles "$state" "$pid" 4 \
+    || fail "an acknowledged row closed the watcher cycle: $(cat "$out")"
+  [ ! -s "$out" ] \
+    || { reap "$pid"; fail "an acknowledged row produced a wake: $(cat "$out")"; }
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T3_MARKER=%s\n' "$(cat "$marker")"
+  fi
+  reap "$pid"
+  pass "an acknowledged row stays silent across four complete poll cycles"
+}
+
+# T4: no re-close loop. After a cycle closes for a row, the row stays queued
+# until the model drains and acknowledges it - which happens long after the
+# arm has already started the next watcher. That successor must not close again
+# for the same work, in any of the three states the row passes through:
+# delivered-but-untouched, presented-but-unacknowledged, and acknowledged.
+# A poll keyed on "the queue is non-empty" passes T1 and loops forever here.
+test_in_flight_row_does_not_reclose() {
+  local dir state fakebin out pid rc second
+  dir=$(make_case own-queue-inflight)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  second="$dir/out2"
+  successor_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || fail "the first watcher exited before the row was appended"
+  append_wake "$state" check "inbox:cap-3" "check: captain inbox note cap-3" \
+    || { reap "$pid"; fail "could not append the durable row"; }
+  wait_for_exit "$pid" 100
+  rc=$?
+  [ "$rc" -eq 0 ] || fail "the first watcher did not deliver the row (status $rc): $(cat "$out")"
+
+  # The arm's successor, with the row still queued and unacknowledged.
+  successor_bg "$state" "$fakebin" "$second"
+  pid=$!
+  survives_cycles "$state" "$pid" 4 \
+    || fail "the successor re-closed for a row whose wake was already delivered: $(cat "$second")"
+  [ ! -s "$second" ] \
+    || { reap "$pid"; fail "the successor re-announced an in-flight row: $(cat "$second")"; }
+
+  # The model's drain presents the row but has not acknowledged it yet.
+  present_only "$state"
+  grep -q 'inbox:cap-3' "$state/.wake-queue" \
+    || { reap "$pid"; fail "the presentation consumed the row, so the unacknowledged window is untested"; }
+  survives_cycles "$state" "$pid" 3 \
+    || fail "the successor closed for a row already presented to the model: $(cat "$second")"
+  [ ! -s "$second" ] \
+    || { reap "$pid"; fail "a presented, unacknowledged row produced a second wake: $(cat "$second")"; }
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T4_FIRST_WAKE=%s\n' "$(tr '\n' ' ' < "$out")"
+    printf 'T4_SUCCESSOR_SILENT_CYCLES=7 MARKER=%s\n' "$(cat "$state/.watcher-down" 2>/dev/null || true)"
+  fi
+  reap "$pid"
+  pass "a row whose wake is already in flight never re-closes a cycle"
+}
+
+# T5: a row that arrives DURING a handling turn is new work, not the work being
+# handled, and must still close the cycle. This is the captain sending a second
+# message while firstmate is mid-turn on his first. A poll that treated any
+# handling episode as "already covered" would swallow it.
+test_row_arriving_during_handling_still_closes() {
+  local dir state fakebin out pid rc generation
+  dir=$(make_case own-queue-midturn)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  append_wake "$state" check "inbox:cap-4" "check: captain inbox note cap-4" \
+    || fail "could not append the first durable row"
+  generation=$(recovery_marker_generation "$state/.watcher-down")
+  [ -n "$generation" ] || fail "the append did not open a recovery episode"
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    fm_recovery_marker_begin_handling "$2/.watcher-down" "$3"
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$state" "$generation" \
+    || fail "could not put the episode into handling"
+
+  successor_bg "$state" "$fakebin" "$out"
+  pid=$!
+  survives_cycles "$state" "$pid" 3 \
+    || fail "the watcher closed for the row the handling turn already owns: $(cat "$out")"
+  [ ! -s "$out" ] \
+    || { reap "$pid"; fail "a row already in handling produced a wake: $(cat "$out")"; }
+
+  append_wake "$state" check "inbox:cap-5" "check: captain inbox note cap-5" \
+    || { reap "$pid"; fail "could not append the second durable row"; }
+  wait_for_exit "$pid" 100
+  rc=$?
+  [ "$rc" -ne 124 ] \
+    || fail "a row that arrived during a handling turn never closed the cycle"
+  [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of delivering a wake"
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T5_WAKE_REASON=%s\n' "$(tr '\n' ' ' < "$out")"
+  fi
+  pass "a row appended during a handling turn still closes the cycle"
+}
+
+# T6: unattended degradation. The watcher runs for hours, so a recovery marker
+# this poll cannot read must leave the cycle polling with one diagnostic, never
+# wedge it, exit it, or repeat the diagnostic every second.
+test_unreadable_marker_degrades_with_one_diagnostic() {
+  local dir state fakebin out pid rc marker diagnostics
+  dir=$(make_case own-queue-unreadable)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  marker="$state/.watcher-down"
+  # Let a first cycle deliver the row, so the watcher under test starts on a
+  # queue that is non-empty but already covered - the state a long-running
+  # watcher actually sits in, and the only one where a bad marker is reached.
+  successor_bg "$state" "$fakebin" "$dir/first.out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || fail "the first watcher exited before the row was appended"
+  append_wake "$state" check "inbox:cap-6" "check: captain inbox note cap-6" \
+    || { reap "$pid"; fail "could not append the durable row"; }
+  wait_for_exit "$pid" 100
+  rc=$?
+  [ "$rc" -eq 0 ] || fail "the first watcher did not deliver the row (status $rc)"
+
+  successor_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" \
+    || fail "the watcher exited before the marker was corrupted: $(cat "$out")"
+  printf 'not-a-recovery-token\n' > "$marker"
+  survives_cycles "$state" "$pid" 4 \
+    || fail "an unreadable recovery marker ended the watcher cycle: $(cat "$out")"
+  [ ! -s "$out" ] \
+    || { reap "$pid"; fail "an unreadable marker produced a wake: $(cat "$out")"; }
+  diagnostics=$(grep -c 'own-queue poll' "$state/.watch-triage.log" 2>/dev/null || true)
+  case "$diagnostics" in
+    ''|*[!0-9]*) diagnostics=0 ;;
+  esac
+  [ "$diagnostics" -ge 1 ] \
+    || { reap "$pid"; fail "the unreadable marker was swallowed without a diagnostic"; }
+  [ "$diagnostics" -le 2 ] \
+    || { reap "$pid"; fail "the diagnostic repeated on every poll ($diagnostics lines across four cycles)"; }
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T6_DIAGNOSTICS=%s LINE=%s\n' "$diagnostics" \
+      "$(grep 'own-queue poll' "$state/.watch-triage.log" | head -1)"
+  fi
+  reap "$pid"
+  pass "an unreadable recovery marker degrades to polling with one diagnostic"
+}
+
+# T7: a cycle that closes for an event the WATCHER itself observed also covers
+# the row it enqueued for that event. Without this the poll re-delivers every
+# ordinary signal wake one cycle later, which is how the supervision host's
+# pass-through lost its successor watcher during validation: the successor saw
+# the predecessor's own row and closed again for work already on its way.
+test_self_enqueued_signal_is_not_redelivered() {
+  local dir state fakebin out second pid rc i
+  dir=$(make_case own-queue-self-enqueued)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  second="$dir/out2"
+  : > "$state/crew.meta"
+  successor_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || fail "the watcher exited before the crew event"
+  printf 'done: crew finished its task\n' >> "$state/crew.status"
+  wait_for_exit "$pid" 100
+  rc=$?
+  [ "$rc" -eq 0 ] || fail "the watcher did not surface the crew event (status $rc): $(cat "$out")"
+  grep -q '^signal:' "$out" \
+    || fail "the close did not carry the crew signal, so this case would not test a self-enqueued row: $(cat "$out")"
+  grep -q "$(printf '\tsignal\tcrew.status\t')" "$state/.wake-queue" \
+    || fail "the watcher enqueued no durable row for its own event"
+
+  successor_bg "$state" "$fakebin" "$second"
+  pid=$!
+  survives_cycles "$state" "$pid" 4 \
+    || fail "the successor re-delivered the predecessor's own signal row: $(cat "$second")"
+  [ ! -s "$second" ] \
+    || { reap "$pid"; fail "an ordinary signal wake was re-delivered one cycle later: $(cat "$second")"; }
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T7_FIRST_CLOSE=%s DELIVERED_MARK=%s QUEUE_HEAD=%s\n' \
+      "$(tr '\n' ' ' < "$out")" "$(cat "$state/.wake-queue.delivered" 2>/dev/null)" \
+      "$(awk -F '\t' 'NF >= 5 { h = $2 } END { print h }' "$state/.wake-queue")"
+  fi
+  reap "$pid"
+  pass "a row the watcher enqueued for its own close is never re-delivered"
+}
+
+test_pending_row_closes_the_cycle
+test_empty_queue_never_closes_the_cycle
+test_acknowledged_row_never_closes_the_cycle
+test_in_flight_row_does_not_reclose
+test_row_arriving_during_handling_still_closes
+test_unreadable_marker_degrades_with_one_diagnostic
+test_self_enqueued_signal_is_not_redelivered
