@@ -663,10 +663,12 @@ test_close_without_a_queue_names_no_cause() {
 # owner - a corrupted marker - so it needs neither a readable queue nor a row.
 #
 # What this catches: the close's report latched away by the tick's, leaving the
-# watermark unwritten and the next watcher generation repeating the same wake
-# with nothing naming why. The triage log is the operator's diagnostic surface,
-# so the case also asserts the close line carries the duplicate-next-generation
-# consequence rather than the poll's own skip-and-retry one.
+# watermark unwritten with nothing naming why. The triage log is the operator's
+# diagnostic surface, so the case also asserts the close line reports a wake it
+# DID deliver but could not record, rather than the tick's skip-and-retry. Each
+# close cause names its own outcome from there - a lost lock or an unwritable
+# mark repeat next generation, an unreadable queue does not - so the assertion
+# is on what both lines must always distinguish, not on one cause's wording.
 test_close_diagnostic_is_not_swallowed_by_the_tick() {
   local dir state fakebin out pid rc marker queue close_line tick_line generation
   dir=$(make_case own-queue-close-latch)
@@ -716,8 +718,8 @@ test_close_diagnostic_is_not_swallowed_by_the_tick() {
   close_line=$(grep 'own-queue: ' "$state/.watch-triage.log" | tail -1)
   tick_line=$(grep 'own-queue: ' "$state/.watch-triage.log" | head -1)
   case "$close_line" in
-    *"the next watcher generation repeats it"*) ;;
-    *) fail "the close's diagnostic does not name the duplicate it causes: $close_line" ;;
+    *"the delivered wake could not be recorded"*) ;;
+    *) fail "the close's diagnostic does not name the wake it delivered but could not record: $close_line" ;;
   esac
   case "$close_line" in
     *"this tick skipped"*) fail "the close reported the tick's skip consequence: $close_line" ;;

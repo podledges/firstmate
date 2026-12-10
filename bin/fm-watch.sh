@@ -2819,7 +2819,7 @@ own_queue_mark_delivered_close() {
   fi
   if ! head=$(own_queue_head_seq_locked); then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-    own_queue_diagnose close-queue-read "the delivered wake could not be recorded because the durable queue could not be read at close; the next watcher generation repeats it" || true
+    own_queue_diagnose close-queue-read "the delivered wake could not be recorded because the durable queue could not be read at close; while that fault persists the successor cannot read it either, so the row waits for the next arm's recovery path rather than being repeated" || true
     return 0
   fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
