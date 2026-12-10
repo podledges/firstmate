@@ -2663,7 +2663,12 @@ pr_poll_publish_release() {
 #   drain the whole queue, so every row queued at that moment is covered. The
 #   watermark is therefore written by any delivered close (watcher_cleanup) as
 #   well as by this poll, which is what keeps an ordinary wake - or a supervision
-#   host's own pass-through - from being re-delivered by the next cycle.
+#   host's own pass-through - from being re-delivered by the next cycle. That
+#   premise holds universally away, where the branch claims every row including
+#   check rows; attended, a check row stays main-owned and can remain queued
+#   while the watermark has moved past it. That residual is the pre-change wait
+#   for that row, not a new one, and closing it needs an actor-aware watermark
+#   this change does not have.
 # - It is also what bounds re-closing without a timer: a close exits the process
 #   and leaves the watermark at the queue's head, so one row closes one cycle. A
 #   row already covered, or whose episode is in a handling turn, is silent, and
@@ -2697,6 +2702,11 @@ OWN_QUEUE_DELIVERED_MARK="$STATE/.wake-queue.delivered"
 # below the watcher's stall bound, and waiting longer buys nothing because the
 # untouched row is simply read again by the next tick. Every mutation-critical
 # acquire elsewhere keeps the unbounded wait; only this read-only poll refuses.
+# This bounds the poll's own two acquires, not the whole cycle:
+# procevent_surface_queued takes the same queue lock unbounded earlier in the
+# loop whenever rows are queued, so the queue-lock bound binds only when the
+# queue was empty there. The marker-lock bound is the one that protects the
+# handling-successor shape this poll targets.
 OWN_QUEUE_LOCK_BOUND=2
 
 # One triage line per distinct cause per watcher process. A cause that recurs
