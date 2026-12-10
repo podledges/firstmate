@@ -220,7 +220,8 @@ The close carries its own tags rather than the poll's: it runs once per process 
 A transient failure costs one re-delivered wake, while a persistent one - an unwritable or full state directory, or `state/.wake-queue.delivered` present as a directory or symlink, which the writer's guard rejects on every call - re-delivers the same wake once per watcher generation until the watermark becomes writable or the row is drained and acknowledged.
 A home with no queue file has nothing to record rather than a failure, so a delivered close there is silent.
 An unreadable queue is decided by the reader's exit status rather than by the zero rows it printed, so it degrades with its diagnostic instead of passing for a drained one.
-Bounding the poll's own two acquires is not a no-wedge guarantee for the whole cycle: `procevent_surface_queued` takes the same queue lock unbounded earlier in the loop whenever rows are queued, so the queue-lock bound here binds only when the queue was empty at that earlier point, and it is the marker-lock bound that protects the handling-successor shape this poll targets.
+Bounding the poll's own two acquires is not a no-wedge guarantee for the whole cycle: two unbounded acquirers of the same queue lock run earlier in the same cycle - `procevent_surface_queued` whenever rows are queued, and, for a watcher that is not a handling successor, `resurface_after_downtime`'s arm check on every cycle whatever the queue holds.
+The queue-lock bound therefore binds only for the handling-successor shape, which returns from `resurface_after_downtime` before either acquire; the marker-lock bound protects that same shape, which is the one this poll targets.
 The queue is durable and append-only, so a tick that gave up neither loses nor acknowledges its row: the next tick reads it again.
 Nothing here writes the queue, mints an episode, or changes the acknowledgement contract.
 

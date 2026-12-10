@@ -2721,15 +2721,21 @@ OWN_QUEUE_DELIVERED_MARK="$STATE/.wake-queue.delivered"
 
 # Seconds this poll's own two acquires - the queue lock, and the recovery
 # marker lock underneath it - wait before giving up and skipping the tick.
-# Two: one poll interval of a stuck lock is all a cycle may pay, it stays far
-# below the watcher's stall bound, and waiting longer buys nothing because the
-# untouched row is simply read again by the next tick. Every mutation-critical
-# acquire elsewhere keeps the unbounded wait; only this read-only poll refuses.
-# This bounds the poll's own two acquires, not the whole cycle:
-# procevent_surface_queued takes the same queue lock unbounded earlier in the
-# loop whenever rows are queued, so the queue-lock bound binds only when the
-# queue was empty there. The marker-lock bound is the one that protects the
-# handling-successor shape this poll targets.
+# Two: a stuck lock then costs a fraction of the default 15s poll interval and
+# stays far below the watcher's stall bound, and waiting longer buys nothing
+# because the untouched row is simply read again by the next tick. The
+# mutation-critical acquires keep the unbounded wait; a read-only caller that
+# must report rather than block refuses instead, as this poll and the watcher's
+# own EXIT cleanup do.
+#
+# This bounds the poll's own two acquires, not the whole cycle. Two unbounded
+# acquirers of the same queue lock run earlier in the same cycle:
+# procevent_surface_queued, whenever rows are queued, and - for a watcher that
+# is NOT a handling successor - resurface_after_downtime's arm check, on every
+# cycle and whatever the queue holds. The queue-lock bound therefore binds only
+# for the handling-successor shape, which returns from resurface_after_downtime
+# before either acquire; the marker-lock bound protects that same shape, which
+# is the one this poll targets.
 OWN_QUEUE_LOCK_BOUND=2
 
 # One triage line per distinct cause per watcher process. A cause that recurs
