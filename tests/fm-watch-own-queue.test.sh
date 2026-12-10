@@ -602,6 +602,55 @@ test_unwritable_watermark_names_itself_once_per_generation() {
   pass "a watermark that can never be written names itself once per generation and still delivers"
 }
 
+# T14: a healthy home with no wake queue at all must stay out of the triage log.
+# Most closes are not this poll's: a rearm-resurface close appends no row, so on
+# a home that has never had one there is no state/.wake-queue for the delivered
+# close to read. The reader reports that missing file as a failed read, exactly
+# as it must - emptiness is read from the file, never from the zero rows a
+# failed read printed - so the close has to tell "nothing to record" apart from
+# "could not record it" before it names any cause.
+#
+# What this catches: a delivered close logging "the delivered-sequence record
+# could not be written" on a home where nothing was wrong and nothing was owed,
+# which would send an operator hunting a write failure that never happened.
+test_close_without_a_queue_names_no_cause() {
+  local dir state fakebin out pid rc
+  dir=$(make_case own-queue-no-queue-file)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  [ ! -e "$state/.wake-queue" ] \
+    || fail "the fixture already has a wake queue, so this case would not test a home without one"
+  # An open downtime episode, so this watcher closes through the recovery owner
+  # rather than through the own-queue poll - a close that appends nothing.
+  FM_STATE_OVERRIDE="$state" bash -c '
+    # shellcheck disable=SC1090,SC1091
+    . "$1"
+    fm_recovery_marker_publish "$2/.watcher-down" downtime
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$state" \
+    || fail "could not open the recovery episode"
+
+  # Not a handling successor: that shape returns from resurface_after_downtime
+  # without ever announcing, and this case needs the announcing close.
+  successor_bg "$state" "$fakebin" "$out" env FM_WATCH_HANDLING_SUCCESSOR=0
+  pid=$!
+  wait_for_exit "$pid" 200
+  rc=$?
+  [ "$rc" -ne 124 ] || fail "the watcher never closed for the open recovery episode: $(cat "$out")"
+  [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of announcing: $(cat "$out")"
+  grep -q 'rearm-resurface' "$out" \
+    || fail "the close did not come from the recovery owner, so it may have appended a row: $(cat "$out")"
+  [ ! -e "$state/.wake-queue" ] \
+    || fail "the close appended a row, so this case no longer tests a home without a queue"
+  [ "$(own_queue_diagnostics "$state")" -eq 0 ] \
+    || fail "a healthy home with nothing to record logged $(own_queue_diagnostics "$state") own-queue diagnostics: $(grep 'own-queue poll' "$state/.watch-triage.log" | head -1)"
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T14_WAKE=%s TRIAGE=%s\n' "$(tr '\n' ' ' < "$out")" \
+      "$(tr '\n' ' ' < "$state/.watch-triage.log" 2>/dev/null)"
+  fi
+  pass "a delivered close on a home with no wake queue names no cause"
+}
+
 # T11: a KNOWN, UNREMEDIED GAP, pinned as it actually behaves rather than as the
 # watermark rule alone would suggest.
 #
@@ -862,6 +911,7 @@ test_unreadable_queue_degrades_with_one_diagnostic
 test_per_actor_leftover_row_is_not_delivered_while_handling
 test_failed_delivery_leaves_the_row_uncovered
 test_unwritable_watermark_names_itself_once_per_generation
+test_close_without_a_queue_names_no_cause
 test_self_enqueued_signal_is_not_redelivered
 test_held_queue_lock_degrades_then_recovers
 test_held_marker_lock_degrades_without_touching_the_queue

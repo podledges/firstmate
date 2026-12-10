@@ -2710,10 +2710,11 @@ pr_poll_publish_release() {
 # delivery to the next arm's recovery path. The queue is durable and
 # append-only, so a skipped tick neither loses nor acknowledges its row; the
 # next tick reads it again. A watermark the close could not write never loses a
-# row either, and it is named by the same one-line-per-process diagnostic: a
-# transient failure costs one re-delivered wake, while a persistent one
-# re-delivers once per watcher generation until the mark becomes writable or
-# the row is drained and acknowledged.
+# row either, and whichever of the three causes left it unwritten - the close's
+# own bounded acquire, an unreadable queue, or the write - is named by the same
+# one-line-per-process diagnostic: a transient failure costs one re-delivered
+# wake, while a persistent one re-delivers once per watcher generation until
+# the mark becomes writable or the row is drained and acknowledged.
 OWN_QUEUE_DELIVERED_MARK="$STATE/.wake-queue.delivered"
 
 # Seconds this poll's own two acquires - the queue lock, and the recovery
@@ -2784,12 +2785,30 @@ own_queue_mark_delivered() {  # <seq>
 # next cycle. A persistent one - $STATE unwritable or full, or the mark present
 # as a directory or symlink, which own_queue_mark_delivered's guard rejects on
 # every call - returns the same wake once per watcher generation until the mark
-# becomes writable or the row is drained and acknowledged, so the cause is
-# named once per process like every other degradation cause.
+# becomes writable or the row is drained and acknowledged.
+#
+# Three distinct things leave the watermark unwritten here, and each is named
+# under the same cause tag the poll uses for it, once per watcher process: the
+# bounded acquire giving up, a queue that exists but cannot be read, and the
+# write itself failing. A home with no queue file has nothing to record rather
+# than a failure, so it is silent - the same reason the poll reads emptiness
+# from the file and a failed read from the reader's exit status, never from the
+# zero rows a failed read printed.
 own_queue_mark_delivered_close() {
   local head
-  fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" "$CLEANUP_LOCK_BOUND" || return 0
-  head=$(own_queue_head_seq_locked)
+  if ! fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" "$CLEANUP_LOCK_BOUND"; then
+    own_queue_diagnose queue-lock "the durable queue lock could not be acquired" || true
+    return 0
+  fi
+  if [ ! -s "$FM_WAKE_QUEUE" ]; then
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    return 0
+  fi
+  if ! head=$(own_queue_head_seq_locked); then
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    own_queue_diagnose queue-read "the durable queue could not be read" || true
+    return 0
+  fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   if ! own_queue_mark_delivered "$head"; then
     own_queue_diagnose mark-write "the delivered-sequence record could not be written" || true
