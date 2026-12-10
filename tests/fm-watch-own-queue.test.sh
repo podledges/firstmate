@@ -160,7 +160,7 @@ release_held_lock() {  # <release-flag>
 # Count this home's own-queue triage diagnostics.
 own_queue_diagnostics() {  # <state>
   local n
-  n=$(grep -c 'own-queue poll' "$1/.watch-triage.log" 2>/dev/null || true)
+  n=$(grep -c '^\[.*\] own-queue: ' "$1/.watch-triage.log" 2>/dev/null || true)
   case "$n" in ''|*[!0-9]*) n=0 ;; esac
   printf '%s\n' "$n"
 }
@@ -426,7 +426,7 @@ test_unreadable_marker_degrades_with_one_diagnostic() {
     || { reap "$pid"; fail "the diagnostic repeated on every poll ($diagnostics lines across four cycles)"; }
   if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
     printf 'T6_DIAGNOSTICS=%s LINE=%s\n' "$diagnostics" \
-      "$(grep 'own-queue poll' "$state/.watch-triage.log" | head -1)"
+      "$(grep 'own-queue: ' "$state/.watch-triage.log" | head -1)"
   fi
   reap "$pid"
   pass "an unreadable recovery marker degrades to polling with one diagnostic"
@@ -479,7 +479,7 @@ test_unreadable_queue_degrades_with_one_diagnostic() {
     || { chmod 600 "$queue"; reap "$pid"; fail "an unreadable queue logged $diagnostics diagnostics across four cycles instead of one"; }
   if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
     printf 'T10_DIAGNOSTICS=%s LINE=%s\n' "$diagnostics" \
-      "$(grep 'own-queue poll' "$state/.watch-triage.log" | head -1)"
+      "$(grep 'own-queue: ' "$state/.watch-triage.log" | head -1)"
   fi
   chmod 600 "$queue"
   reap "$pid"
@@ -597,7 +597,7 @@ test_unwritable_watermark_names_itself_once_per_generation() {
     || fail "the row was consumed rather than left queued for the drain"
   if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
     printf 'T13_DIAGNOSTICS=%s LINE=%s\n' "$(own_queue_diagnostics "$state")" \
-      "$(grep 'own-queue poll' "$state/.watch-triage.log" | head -1)"
+      "$(grep 'own-queue: ' "$state/.watch-triage.log" | head -1)"
   fi
   pass "a watermark that can never be written names itself once per generation and still delivers"
 }
@@ -643,12 +643,93 @@ test_close_without_a_queue_names_no_cause() {
   [ ! -e "$state/.wake-queue" ] \
     || fail "the close appended a row, so this case no longer tests a home without a queue"
   [ "$(own_queue_diagnostics "$state")" -eq 0 ] \
-    || fail "a healthy home with nothing to record logged $(own_queue_diagnostics "$state") own-queue diagnostics: $(grep 'own-queue poll' "$state/.watch-triage.log" | head -1)"
+    || fail "a healthy home with nothing to record logged $(own_queue_diagnostics "$state") own-queue diagnostics: $(grep 'own-queue: ' "$state/.watch-triage.log" | head -1)"
   if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
     printf 'T14_WAKE=%s TRIAGE=%s\n' "$(tr '\n' ' ' < "$out")" \
       "$(tr '\n' ' ' < "$state/.watch-triage.log" 2>/dev/null)"
   fi
   pass "a delivered close on a home with no wake queue names no cause"
+}
+
+# T15: the delivered close reports for itself. Its three degradation causes are
+# the same faults the poll can hit, but they reach an operator as a different
+# consequence and must never be swallowed by the poll's own report: the close
+# runs once per watcher process, so a cause tag shared with the tick can only
+# lose a line, never save one.
+#
+# The fault here is an unreadable queue, hit first by a tick (which skips and
+# says so) and then by the delivered close of the same process (which could not
+# record a wake it DID deliver). The delivery itself comes from the recovery
+# owner - a corrupted marker - so it needs neither a readable queue nor a row.
+#
+# What this catches: the close's report latched away by the tick's, leaving the
+# watermark unwritten and the next watcher generation repeating the same wake
+# with nothing naming why. The triage log is the operator's diagnostic surface,
+# so the case also asserts the close line carries the duplicate-next-generation
+# consequence rather than the poll's own skip-and-retry one.
+test_close_diagnostic_is_not_swallowed_by_the_tick() {
+  local dir state fakebin out pid rc marker queue close_line tick_line generation
+  dir=$(make_case own-queue-close-latch)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  marker="$state/.watcher-down"
+  queue="$state/.wake-queue"
+  append_wake "$state" check "inbox:cap-16" "check: captain inbox note cap-16" \
+    || fail "could not append the durable row"
+  generation=$(recovery_marker_generation "$marker")
+  [ -n "$generation" ] || fail "the append did not open a recovery episode"
+  # A handling episode makes the recovery owner wait, so the tick runs first.
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    fm_recovery_marker_begin_handling "$2/.watcher-down" "$3"
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$state" "$generation" \
+    || fail "could not put the episode into handling"
+  chmod 000 "$queue" || fail "could not make the queue unreadable"
+  if [ -r "$queue" ]; then
+    chmod 600 "$queue"
+    pass "the close's own diagnostic is never swallowed by the tick's (skipped: this process can still read a mode 000 queue)"
+    return 0
+  fi
+
+  # Not a handling successor: this case needs the recovery owner's close.
+  successor_bg "$state" "$fakebin" "$out" env FM_WATCH_HANDLING_SUCCESSOR=0
+  pid=$!
+  survives_cycles "$state" "$pid" 2 \
+    || { chmod 600 "$queue"; fail "the watcher closed before the tick met the unreadable queue: $(cat "$out")"; }
+  [ "$(own_queue_diagnostics "$state")" -eq 1 ] \
+    || { chmod 600 "$queue"; reap "$pid"; fail "the tick left $(own_queue_diagnostics "$state") diagnostics instead of naming the unreadable queue once"; }
+
+  # Corrupting the marker makes the recovery owner announce, so this process
+  # reaches a DELIVERED close while the same queue fault is still in place.
+  printf 'not-a-recovery-token\n' > "$marker"
+  wait_for_exit "$pid" 200
+  rc=$?
+  chmod 600 "$queue"
+  [ "$rc" -ne 124 ] || fail "the watcher never closed for the corrupted marker: $(cat "$out")"
+  [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of announcing: $(cat "$out")"
+  grep -q 'rearm-resurface' "$out" \
+    || fail "the close did not come from the recovery owner: $(cat "$out")"
+
+  [ "$(own_queue_diagnostics "$state")" -eq 2 ] \
+    || fail "the delivered close added $(( $(own_queue_diagnostics "$state") - 1 )) diagnostics instead of its own: $(tr '\n' ' ' < "$state/.watch-triage.log")"
+  close_line=$(grep 'own-queue: ' "$state/.watch-triage.log" | tail -1)
+  tick_line=$(grep 'own-queue: ' "$state/.watch-triage.log" | head -1)
+  case "$close_line" in
+    *"the next watcher generation repeats it"*) ;;
+    *) fail "the close's diagnostic does not name the duplicate it causes: $close_line" ;;
+  esac
+  case "$close_line" in
+    *"this tick skipped"*) fail "the close reported the tick's skip consequence: $close_line" ;;
+  esac
+  case "$tick_line" in
+    *"this tick skipped"*) ;;
+    *) fail "the tick's diagnostic does not name its own skip: $tick_line" ;;
+  esac
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T15_TICK=%s\nT15_CLOSE=%s\n' "$tick_line" "$close_line"
+  fi
+  pass "the close's own diagnostic is never swallowed by the tick's"
 }
 
 # T11: a KNOWN, UNREMEDIED GAP, pinned as it actually behaves rather than as the
@@ -835,7 +916,7 @@ test_held_queue_lock_degrades_then_recovers() {
   [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of delivering a wake"
   if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
     printf 'T8_DIAGNOSTIC=%s WAKE=%s\n' \
-      "$(grep 'own-queue poll' "$state/.watch-triage.log" | head -1)" "$(tr '\n' ' ' < "$out")"
+      "$(grep 'own-queue: ' "$state/.watch-triage.log" | head -1)" "$(tr '\n' ' ' < "$out")"
   fi
   pass "a foreign-held queue lock degrades the poll for one diagnostic and recovers"
 }
@@ -896,7 +977,7 @@ test_held_marker_lock_degrades_without_touching_the_queue() {
     || fail "the poll consumed or rewrote a durable row instead of leaving it for the drain"
   if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
     printf 'T9_DIAGNOSTIC=%s MARK=%s WAKE=%s\n' \
-      "$(grep 'own-queue poll' "$state/.watch-triage.log" | head -1)" "$mark" "$(tr '\n' ' ' < "$out")"
+      "$(grep 'own-queue: ' "$state/.watch-triage.log" | head -1)" "$mark" "$(tr '\n' ' ' < "$out")"
   fi
   pass "a foreign-held marker lock skips the tick without touching the queue or watermark"
 }
@@ -912,6 +993,7 @@ test_per_actor_leftover_row_is_not_delivered_while_handling
 test_failed_delivery_leaves_the_row_uncovered
 test_unwritable_watermark_names_itself_once_per_generation
 test_close_without_a_queue_names_no_cause
+test_close_diagnostic_is_not_swallowed_by_the_tick
 test_self_enqueued_signal_is_not_redelivered
 test_held_queue_lock_degrades_then_recovers
 test_held_marker_lock_degrades_without_touching_the_queue

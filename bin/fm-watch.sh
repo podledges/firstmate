@@ -2706,15 +2706,17 @@ pr_poll_publish_release() {
 # This watcher runs unattended for hours, so every failure degrades to the
 # pre-poll behaviour with one diagnostic rather than ending the cycle: a queue
 # that exists but cannot be read, an unreadable marker, or either lock this
-# poll takes still being held when its bounded acquire gives up, all leave
-# delivery to the next arm's recovery path. The queue is durable and
-# append-only, so a skipped tick neither loses nor acknowledges its row; the
-# next tick reads it again. A watermark the close could not write never loses a
-# row either, and whichever of the three causes left it unwritten - the close's
-# own bounded acquire, an unreadable queue, or the write - is named by the same
-# one-line-per-process diagnostic: a transient failure costs one re-delivered
-# wake, while a persistent one re-delivers once per watcher generation until
-# the mark becomes writable or the row is drained and acknowledged.
+# poll takes still being held when its bounded acquire gives up. The queue is
+# durable and append-only, so a skipped tick neither loses nor acknowledges its
+# row; a lock this tick lost is simply read again by the next one in the same
+# process, while an unreadable queue or marker leaves delivery to the next
+# arm's recovery path for as long as that fault persists. A watermark the close
+# could not write never loses a row either, and whichever of the three causes
+# left it unwritten - the close's own bounded acquire, an unreadable queue, or
+# the write - is named under its own close-side tag, so no earlier tick can
+# swallow it: a transient failure costs one re-delivered wake, while a
+# persistent one re-delivers once per watcher generation until the mark becomes
+# writable or the row is drained and acknowledged.
 OWN_QUEUE_DELIVERED_MARK="$STATE/.wake-queue.delivered"
 
 # Seconds this poll's own two acquires - the queue lock, and the recovery
@@ -2733,11 +2735,19 @@ OWN_QUEUE_LOCK_BOUND=2
 # One triage line per distinct cause per watcher process. A cause that recurs
 # every second would otherwise fill the log with the same sentence, while
 # latching on the first cause alone would hide a different one that followed it.
+#
+# The caller supplies the consequence because it differs by site and an operator
+# acts on the consequence, not the cause: a tick that lost a race to a lock
+# reads the row again next second, while a close that could not record a wake it
+# already delivered costs a duplicate in the next watcher generation. The close
+# also carries its own tags rather than the tick's, because it runs once per
+# process from watcher_cleanup - a shared tag could only ever let an earlier
+# tick swallow the close's report, never save a line.
 OWN_QUEUE_DIAGNOSED=
-own_queue_diagnose() {  # <cause-tag> <what>
+own_queue_diagnose() {  # <cause-tag> <what-and-consequence>
   case " $OWN_QUEUE_DIAGNOSED " in *" $1 "*) return 0 ;; esac
   OWN_QUEUE_DIAGNOSED="$OWN_QUEUE_DIAGNOSED $1"
-  triage_log "own-queue poll degraded to the arm's recovery path: $2"
+  triage_log "own-queue: $2"
 }
 
 # Highest structurally valid sequence in this home's queue, or 0 when none.
@@ -2787,17 +2797,20 @@ own_queue_mark_delivered() {  # <seq>
 # every call - returns the same wake once per watcher generation until the mark
 # becomes writable or the row is drained and acknowledged.
 #
-# Three distinct things leave the watermark unwritten here, and each is named
-# under the same cause tag the poll uses for it, once per watcher process: the
-# bounded acquire giving up, a queue that exists but cannot be read, and the
-# write itself failing. A home with no queue file has nothing to record rather
-# than a failure, so it is silent - the same reason the poll reads emptiness
-# from the file and a failed read from the reader's exit status, never from the
-# zero rows a failed read printed.
+# Three distinct things leave the watermark unwritten here - the bounded
+# acquire giving up, a queue that exists but cannot be read, and the write
+# itself failing - and each is named once per watcher process under its own
+# close-side tag. The tags are the close's own rather than the tick's because
+# this runs once per process: sharing them could only let an earlier tick that
+# hit the same fault swallow this report, which is the silent per-generation
+# repeat the diagnostic exists to prevent. A home with no queue file has
+# nothing to record rather than a failure, so it is silent - the same reason
+# the poll reads emptiness from the file and a failed read from the reader's
+# exit status, never from the zero rows a failed read printed.
 own_queue_mark_delivered_close() {
   local head
   if ! fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" "$CLEANUP_LOCK_BOUND"; then
-    own_queue_diagnose queue-lock "the durable queue lock could not be acquired" || true
+    own_queue_diagnose close-queue-lock "the delivered wake could not be recorded because the durable queue lock could not be acquired at close; the next watcher generation repeats it" || true
     return 0
   fi
   if [ ! -s "$FM_WAKE_QUEUE" ]; then
@@ -2806,25 +2819,25 @@ own_queue_mark_delivered_close() {
   fi
   if ! head=$(own_queue_head_seq_locked); then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-    own_queue_diagnose queue-read "the durable queue could not be read" || true
+    own_queue_diagnose close-queue-read "the delivered wake could not be recorded because the durable queue could not be read at close; the next watcher generation repeats it" || true
     return 0
   fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   if ! own_queue_mark_delivered "$head"; then
-    own_queue_diagnose mark-write "the delivered-sequence record could not be written" || true
+    own_queue_diagnose close-mark-write "the delivered wake could not be recorded because the delivered-sequence record could not be written; the next watcher generation repeats it" || true
   fi
 }
 
 own_wake_queue_tick() {
   local head=0 marker_read=0 token='' delivered
   if ! fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" "$OWN_QUEUE_LOCK_BOUND"; then
-    own_queue_diagnose queue-lock "the durable queue lock could not be acquired"
+    own_queue_diagnose queue-lock "this tick skipped because the durable queue lock could not be acquired; the next tick reads the row again"
     return 0
   fi
   if [ -s "$FM_WAKE_QUEUE" ]; then
     if ! head=$(own_queue_head_seq_locked); then
       fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-      own_queue_diagnose queue-read "the durable queue could not be read"
+      own_queue_diagnose queue-read "this tick skipped because the durable queue could not be read; delivery waits for the next arm's recovery path while that fault persists"
       return 0
     fi
     if fm_recovery_marker_snapshot "$WATCHER_DOWNTIME_MARKER" "$OWN_QUEUE_LOCK_BOUND"; then
@@ -2835,7 +2848,7 @@ own_wake_queue_tick() {
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   [ "$head" -gt 0 ] || return 0
   if [ "$marker_read" -eq 0 ]; then
-    own_queue_diagnose marker-lock "the recovery marker lock could not be acquired"
+    own_queue_diagnose marker-lock "this tick skipped because the recovery marker lock could not be acquired; the next tick reads the row again"
     return 0
   fi
   case "$token" in
@@ -2849,7 +2862,7 @@ own_wake_queue_tick() {
       # marker that exists but reads as nothing - truncated, a stray directory -
       # is one the next arm quarantines, so say so once and leave it to that arm.
       if [ -e "$WATCHER_DOWNTIME_MARKER" ] || [ -L "$WATCHER_DOWNTIME_MARKER" ]; then
-        own_queue_diagnose marker-read "the recovery marker could not be read"
+        own_queue_diagnose marker-read "the recovery marker could not be read; this poll stays silent and leaves delivery to the next arm's recovery path"
         return 0
       fi
       ;;
