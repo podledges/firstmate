@@ -2655,8 +2655,9 @@ pr_poll_publish_release() {
 # mechanism took 68s).
 #
 # What makes a queued row NEW work is that no close has carried it yet, so this
-# poll keeps one durable watermark of the highest queue sequence a delivered
-# close covered, and closes only when the head differs from it:
+# poll keeps one durable watermark of the queue sequence the LAST delivered
+# close covered - a downward re-anchor can lower it - and closes whenever the
+# head differs from it:
 #
 # - A close means a wake reached its actor, and the wake contract has that actor
 #   drain the whole queue, so every row queued at that moment is covered. The
@@ -2682,11 +2683,12 @@ pr_poll_publish_release() {
 # touches the recovery episode or the acknowledgement contract.
 #
 # This watcher runs unattended for hours, so every failure degrades to the
-# pre-poll behaviour with one diagnostic rather than ending the cycle: an
-# unreadable marker, an unwritable watermark, or either lock this poll takes
-# still being held when its bounded acquire gives up, all leave delivery to the
-# next arm's recovery path. The queue is durable and append-only, so a skipped
-# tick neither loses nor acknowledges its row; the next tick reads it again.
+# pre-poll behaviour with one diagnostic rather than ending the cycle: a queue
+# that exists but cannot be read, an unreadable marker, an unwritable
+# watermark, or either lock this poll takes still being held when its bounded
+# acquire gives up, all leave delivery to the next arm's recovery path. The
+# queue is durable and append-only, so a skipped tick neither loses nor
+# acknowledges its row; the next tick reads it again.
 OWN_QUEUE_DELIVERED_MARK="$STATE/.wake-queue.delivered"
 
 # Seconds this poll's own two acquires - the queue lock, and the recovery
@@ -2708,12 +2710,15 @@ own_queue_diagnose() {  # <cause-tag> <what>
 }
 
 # Highest structurally valid sequence in this home's queue, or 0 when none.
-# Caller holds FM_WAKE_QUEUE_LOCK.
+# Caller holds FM_WAKE_QUEUE_LOCK. A queue that exists but cannot be read is
+# not a drained one, so the read is decided by awk's exit status rather than by
+# what it printed, the same way fm_wake_actor_pending_count decides a count:
+# non-zero means unknown, and the caller degrades instead of reading 0 rows.
 own_queue_head_seq_locked() {
   awk -F '\t' '
     NF >= 5 && $2 ~ /^[0-9]+$/ && $2 + 0 > head { head = $2 + 0 }
     END { print head + 0 }
-  ' "$FM_WAKE_QUEUE" 2>/dev/null || printf '0\n'
+  ' "$FM_WAKE_QUEUE" 2>/dev/null
 }
 
 own_queue_delivered_seq() {
@@ -2761,7 +2766,11 @@ own_wake_queue_tick() {
     return 0
   fi
   if [ -s "$FM_WAKE_QUEUE" ]; then
-    head=$(own_queue_head_seq_locked)
+    if ! head=$(own_queue_head_seq_locked); then
+      fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+      own_queue_diagnose queue-read "the durable queue could not be read"
+      return 0
+    fi
     if fm_recovery_marker_snapshot "$WATCHER_DOWNTIME_MARKER" "$OWN_QUEUE_LOCK_BOUND"; then
       marker_read=1
       token=$FM_RECOVERY_MARKER_TOKEN

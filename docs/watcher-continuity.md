@@ -198,13 +198,14 @@ Those scans cover events the watcher observes itself, so the poll loop also obse
 A row another process appends - a captain inbox note, a sibling script - closes no cycle, and a handling successor never re-runs the recovery check that would have.
 Each cycle therefore reads the queue and the marker together under the queue lock, after the recovery owner above has had its refusal.
 
-What separates new work from work already on its way is one durable watermark, `state/.wake-queue.delivered`, holding the highest queue sequence a delivered close covered.
+What separates new work from work already on its way is one durable watermark, `state/.wake-queue.delivered`, holding the queue sequence the last delivered close covered - a downward re-anchor can lower it.
 A close means a wake reached its actor and that actor drains the whole queue, so every row queued at that moment is covered; the watermark is written by any delivered close (`watcher_cleanup`, bounded by the same cleanup lock bound as the downtime marker) as well as by the poll itself.
-The poll closes only above that watermark, which is also what bounds re-closing without a timer: a close exits the process and leaves the watermark at the queue's head, so one row closes one cycle.
+The poll closes whenever the head differs from that watermark, which is also what bounds re-closing without a timer: a close exits the process and leaves the watermark at the queue's head, so one row closes one cycle.
 An episode reading `*:handling:*` is silent because an arm confirmed a turn is working it, and an acknowledged row is gone from the queue entirely.
 A head below the watermark - a lost sequence counter, or rows `fm_wake_queue_prune_task` removed by key - is simply a head that differs from it, so the same close re-anchors the watermark and announces once; after a prune that re-announces the covered rows it left behind a single time.
-An empty queue, an unreadable marker, a lock still held when the poll's own bounded acquire gives up, and an unwritable watermark are all silent; the last three add one bounded triage-log diagnostic per cause and leave delivery to the next arm's recovery path.
-The queue is durable and append-only, so a tick that gave up on a lock neither loses nor acknowledges its row: the next tick reads it again.
+An empty queue, a queue that exists but cannot be read, an unreadable marker, a lock still held when the poll's own bounded acquire gives up, and an unwritable watermark are all silent; the last four add one bounded triage-log diagnostic per cause and leave delivery to the next arm's recovery path.
+An unreadable queue is decided by the reader's exit status rather than by the zero rows it printed, so it degrades with its diagnostic instead of passing for a drained one.
+The queue is durable and append-only, so a tick that gave up neither loses nor acknowledges its row: the next tick reads it again.
 Nothing here writes the queue, mints an episode, or changes the acknowledgement contract.
 
 ### Manual recovery and other harnesses

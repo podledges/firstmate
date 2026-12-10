@@ -386,6 +386,53 @@ test_unreadable_marker_degrades_with_one_diagnostic() {
   pass "an unreadable recovery marker degrades to polling with one diagnostic"
 }
 
+# T10: a queue that exists but cannot be read is not a drained one. Reading
+# "no rows" from a failed read would make an unreadable queue silent forever -
+# the one degradation that looks exactly like the healthy quiet state, and so
+# the one that must say so. The mode change here is the state-volume permission
+# fault the watcher actually meets; what it proves is that the poll decides the
+# read by its failure, not by the zero rows the failed read printed.
+test_unreadable_queue_degrades_with_one_diagnostic() {
+  local dir state fakebin out pid rc diagnostics queue
+  dir=$(make_case own-queue-unreadable-queue)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  queue="$state/.wake-queue"
+  # As in T6: a first cycle delivers the row, so the watcher under test sits on
+  # a non-empty, already-covered queue - the state where the head is read.
+  successor_bg "$state" "$fakebin" "$dir/first.out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || fail "the first watcher exited before the row was appended"
+  append_wake "$state" check "inbox:cap-11" "check: captain inbox note cap-11" \
+    || { reap "$pid"; fail "could not append the durable row"; }
+  wait_for_exit "$pid" 100
+  rc=$?
+  [ "$rc" -eq 0 ] || fail "the first watcher did not deliver the row (status $rc)"
+
+  successor_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" \
+    || fail "the watcher exited before the queue was made unreadable: $(cat "$out")"
+  chmod 000 "$queue" || { reap "$pid"; fail "could not make the queue unreadable"; }
+  [ ! -r "$queue" ] \
+    || { chmod 600 "$queue"; reap "$pid"; fail "this process can still read a 000 queue, so the case would not test an unreadable one"; }
+  survives_cycles "$state" "$pid" 4 \
+    || { chmod 600 "$queue"; fail "an unreadable queue ended the watcher cycle: $(cat "$out")"; }
+  [ ! -s "$out" ] \
+    || { chmod 600 "$queue"; reap "$pid"; fail "an unreadable queue produced a wake: $(cat "$out")"; }
+  diagnostics=$(own_queue_diagnostics "$state")
+  [ "$diagnostics" -eq 1 ] \
+    || { chmod 600 "$queue"; reap "$pid"; fail "an unreadable queue logged $diagnostics diagnostics across four cycles instead of one"; }
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T10_DIAGNOSTICS=%s LINE=%s\n' "$diagnostics" \
+      "$(grep 'own-queue poll' "$state/.watch-triage.log" | head -1)"
+  fi
+  chmod 600 "$queue"
+  reap "$pid"
+  pass "a queue that cannot be read degrades to polling with one diagnostic"
+}
+
 # T7: a cycle that closes for an event the WATCHER itself observed also covers
 # the row it enqueued for that event. Without this the poll re-delivers every
 # ordinary signal wake one cycle later, which is how the supervision host's
@@ -545,6 +592,7 @@ test_acknowledged_row_never_closes_the_cycle
 test_in_flight_row_does_not_reclose
 test_row_arriving_during_handling_still_closes
 test_unreadable_marker_degrades_with_one_diagnostic
+test_unreadable_queue_degrades_with_one_diagnostic
 test_self_enqueued_signal_is_not_redelivered
 test_held_queue_lock_degrades_then_recovers
 test_held_marker_lock_degrades_without_touching_the_queue
