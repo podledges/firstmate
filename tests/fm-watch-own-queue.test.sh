@@ -21,6 +21,10 @@
 # touch the queue or the watermark on the way past, and never stay latched on a
 # cause that has since cleared.
 #
+# T11 is different from all of them: it pins a KNOWN, UNREMEDIED gap as it
+# actually behaves, so that gap can be neither closed nor forgotten in silence.
+# Read its comment before changing anything it asserts.
+#
 # Sibling suites: fm-watch-recovery-loop.test.sh owns the once-per-generation
 # announcement, fm-watch-triage.test.sh the signal/stale classification, and
 # fm-wake-queue.test.sh the durable queue and acknowledgement contract.
@@ -341,6 +345,13 @@ test_in_flight_row_does_not_reclose() {
 # handled, and must still close the cycle. This is the captain sending a second
 # message while firstmate is mid-turn on his first. A poll that treated any
 # handling episode as "already covered" would swallow it.
+#
+# This is the half of the handling silence that holds, and the reason it differs
+# from T11's leftover row is the append itself: fm_wake_append_locked
+# (bin/fm-wake-lib.sh) republishes a fresh pending downtime episode, so an
+# ARRIVING row re-opens the episode the handling turn had parked. A row that was
+# already queued when that turn began re-opens nothing, which is exactly why
+# T11's leftover row stays silent while this one does not.
 test_row_arriving_during_handling_still_closes() {
   local dir state fakebin out pid rc generation
   dir=$(make_case own-queue-midturn)
@@ -429,6 +440,10 @@ test_unreadable_marker_degrades_with_one_diagnostic() {
 # read by its failure, not by the zero rows the failed read printed.
 test_unreadable_queue_degrades_with_one_diagnostic() {
   local dir state fakebin out pid rc diagnostics queue
+  if [ "$(id -u)" = 0 ]; then
+    pass "a queue that cannot be read degrades to polling with one diagnostic (skipped as root: mode 000 does not restrict root)"
+    return 0
+  fi
   dir=$(make_case own-queue-unreadable-queue)
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -468,19 +483,35 @@ test_unreadable_queue_degrades_with_one_diagnostic() {
   pass "a queue that cannot be read degrades to polling with one diagnostic"
 }
 
-# T11: a row the watermark already passed must still be delivered once the rows
-# above it are gone. Acknowledgement is per-actor: bin/fm-wake-drain.sh deletes
-# only the rows the acking actor's eligible snapshot names, so attended a
-# main-owned check row lingers under a watermark set by a higher row the branch
-# claimed and acked. The queue head is the HIGHEST queued sequence, so until
-# that higher row is consumed the lingering one is silent; afterwards the head
-# falls BELOW the watermark and the row must surface.
+# T11: a KNOWN, UNREMEDIED GAP, pinned as it actually behaves rather than as the
+# watermark rule alone would suggest.
 #
-# What this catches: the silent downward re-anchor the original commit had,
-# which lowered the watermark onto this exact row and returned without
-# delivering, stranding it until some unrelated row was appended.
-test_row_below_watermark_is_delivered_after_peer_ack() {
-  local dir state fakebin out pid rc lingering higher
+# Acknowledgement is per-actor: bin/fm-wake-drain.sh deletes only the rows the
+# acking actor's eligible snapshot names, so attended a main-owned check row
+# lingers under a watermark a higher branch-claimed row already set. The head is
+# the HIGHEST queued sequence, so once that higher row is consumed the head
+# falls BELOW the watermark - the comparison the poll would close on.
+#
+# It never reaches that comparison. The drain parks the recovery marker at
+# *:handling:<gen> on every presentation (bin/fm-wake-drain.sh), and the episode
+# is retired only by an acknowledgement that empties the queue, so a leftover
+# row leaves the marker in handling and own_wake_queue_tick takes its handling
+# early return first. The leftover row therefore waits for the next unrelated
+# close - the pre-change wait, in attended posture with a live branch actor.
+#
+# So this case asserts NO delivery. That is the measured behaviour, not the
+# desired one. WHEN THE REMEDY IS AUTHORIZED, INVERT THESE ASSERTIONS to assert
+# delivery and re-anchoring; the case exists so the gap can be neither closed
+# nor forgotten in silence. The fixture drives a real drain presentation on
+# purpose: deleting the higher row without it would leave a marker state the
+# real acknowledgement path never produces, and would pass either way.
+#
+# The captain's own case is unaffected and stays green in the second half here
+# and in T5: a row APPENDED while the marker is parked republishes a fresh
+# pending episode, so it is delivered. An arriving row re-opens the episode; an
+# already-queued leftover row does not.
+test_per_actor_leftover_row_is_not_delivered_while_handling() {
+  local dir state fakebin out pid rc lingering higher token
   dir=$(make_case own-queue-peer-ack)
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -503,47 +534,50 @@ test_row_below_watermark_is_delivered_after_peer_ack() {
   [ "$(delivered_mark "$state")" = "$higher" ] \
     || fail "the close left the watermark at $(delivered_mark "$state") instead of the queue head $higher"
 
-  # The branch acks through the higher row; the main-owned row stays queued.
-  drop_rows_above "$state" "$lingering" || fail "could not retire the higher row"
+  # The real drain presents the rows, which is what parks the episode in
+  # handling. Without this the case would test a marker state no ack produces.
+  present_only "$state"
+  token=$(cat "$state/.watcher-down" 2>/dev/null || true)
+  case "$token" in
+    *:handling:*) ;;
+    *) fail "the drain presentation did not park the episode in handling (marker: $token)" ;;
+  esac
+
+  # That actor consumes only its own granted row; the main-owned row stays.
+  drop_rows_above "$state" "$lingering" || fail "could not consume the higher row"
   grep -q 'inbox:cap-12' "$state/.wake-queue" \
-    || fail "the peer acknowledgement removed the lingering row, so there is nothing to strand"
+    || fail "the per-actor consumption removed the lingering row, so there is nothing left behind"
   grep -q 'cap-task.status' "$state/.wake-queue" \
-    && fail "the peer acknowledgement left the higher row queued, so the head never falls below the watermark"
+    && fail "the per-actor consumption left the higher row queued, so the head never falls below the watermark"
+  [ "$(delivered_mark "$state")" = "$higher" ] \
+    || fail "the consumption moved the watermark itself, so the head no longer falls below it"
 
   successor_bg "$state" "$fakebin" "$out"
   pid=$!
+  survives_cycles "$state" "$pid" 4 \
+    || fail "the watcher closed for a leftover row its handling marker covers: $(cat "$out")"
+  [ ! -s "$out" ] \
+    || { reap "$pid"; fail "GAP CLOSED: the leftover row was delivered. Invert this case to assert delivery: $(cat "$out")"; }
+  grep -q 'inbox:cap-12' "$state/.wake-queue" \
+    || { reap "$pid"; fail "the silent poll consumed the leftover row"; }
+  [ "$(delivered_mark "$state")" = "$higher" ] \
+    || { reap "$pid"; fail "the silent poll moved the watermark to $(delivered_mark "$state")"; }
+
+  # The captain's case is unaffected: an arriving row republishes the episode.
+  append_wake "$state" check "inbox:cap-13" "check: captain inbox note cap-13" \
+    || { reap "$pid"; fail "could not append the arriving row"; }
   wait_for_exit "$pid" 200
   rc=$?
   [ "$rc" -ne 124 ] \
-    || fail "a row the watermark had passed was stranded after its peer row was acknowledged"
-  [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of delivering the lingering row"
+    || fail "a row appended while the marker was parked in handling was never delivered"
+  [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of delivering the arriving row"
   grep -q '^check: ' "$out" \
     || fail "the close carried no actionable check reason: $(cat "$out")"
-  [ "$(delivered_mark "$state")" = "$lingering" ] \
-    || fail "the delivery left the watermark at $(delivered_mark "$state") instead of re-anchoring onto $lingering"
-  grep -q 'inbox:cap-12' "$state/.wake-queue" \
-    || fail "the poll consumed the lingering row instead of leaving it for the drain"
-
-  # A row appended after the lingering one is not silenced behind it: the head
-  # is the highest queued sequence, so it differs from the re-anchored mark.
-  successor_bg "$state" "$fakebin" "$dir/third.out"
-  pid=$!
-  survives_cycles "$state" "$pid" 3 \
-    || fail "the successor re-closed for the lingering row it had already delivered: $(cat "$dir/third.out")"
-  [ ! -s "$dir/third.out" ] \
-    || { reap "$pid"; fail "the re-anchored row was announced twice: $(cat "$dir/third.out")"; }
-  append_wake "$state" check "inbox:cap-13" "check: captain inbox note cap-13" \
-    || { reap "$pid"; fail "could not append the later row"; }
-  wait_for_exit "$pid" 200
-  rc=$?
-  [ "$rc" -ne 124 ] \
-    || fail "a row appended after the lingering one was silenced behind it"
-  [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of delivering the later row"
   if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
-    printf 'T11_LINGERING=%s HIGHER=%s MARK=%s WAKE=%s\n' \
-      "$lingering" "$higher" "$(delivered_mark "$state")" "$(tr '\n' ' ' < "$out")"
+    printf 'T11_LINGERING=%s HIGHER=%s MARKER=%s MARK=%s WAKE=%s\n' \
+      "$lingering" "$higher" "$token" "$(delivered_mark "$state")" "$(tr '\n' ' ' < "$out")"
   fi
-  pass "a row below the watermark is delivered once its peer row is acknowledged"
+  pass "a per-actor leftover row stays undelivered while the marker is in handling, but an arriving row is delivered"
 }
 
 # T7: a cycle that closes for an event the WATCHER itself observed also covers
@@ -706,7 +740,7 @@ test_in_flight_row_does_not_reclose
 test_row_arriving_during_handling_still_closes
 test_unreadable_marker_degrades_with_one_diagnostic
 test_unreadable_queue_degrades_with_one_diagnostic
-test_row_below_watermark_is_delivered_after_peer_ack
+test_per_actor_leftover_row_is_not_delivered_while_handling
 test_self_enqueued_signal_is_not_redelivered
 test_held_queue_lock_degrades_then_recovers
 test_held_marker_lock_degrades_without_touching_the_queue

@@ -2666,14 +2666,21 @@ pr_poll_publish_release() {
 #   host's own pass-through - from being re-delivered by the next cycle. That
 #   premise holds universally away, where the branch claims every row including
 #   check rows; attended, a check row stays main-owned and can remain queued
-#   while the watermark has moved past it, silent until the rows above it are
-#   acknowledged and then announced once by the re-anchor below. That residual
-#   wait is the pre-change one for that row, not a new one, and removing it
-#   needs an actor-aware watermark this change does not have.
+#   while the watermark has moved past it. KNOWN GAP, pinned by the suite and
+#   not closed here: this poll does not deliver that leftover row. The other
+#   actor's drain parks the marker at *:handling:<gen> on presentation
+#   (bin/fm-wake-drain.sh) and retires the episode only on an acknowledgement
+#   that empties the queue, so the handling case below returns before the head
+#   is ever compared to the watermark and the row waits for the next unrelated
+#   close. That wait is the pre-change one for that row, not a new one, and
+#   removing it needs an actor-aware watermark or a changed ack contract,
+#   neither of which this change has. A row APPENDED afterwards is unaffected,
+#   because the append republishes a fresh pending episode.
 # - It is also what bounds re-closing without a timer: a close exits the process
 #   and leaves the watermark at the queue's head, so one row closes one cycle. A
 #   row already covered, or whose episode is in a handling turn, is silent, and
-#   an acknowledged row is gone from the queue entirely.
+#   a row the acking actor owned is gone from the queue entirely - a per-actor
+#   ack removes only the rows that actor's eligible snapshot names.
 # - The queue and the marker are read together under the queue lock, in the
 #   queue-then-marker order fm-wake-lib.sh's own arm check uses, so an append is
 #   observed whole. An empty queue is silent, so nothing here closes on a timer
@@ -2686,8 +2693,9 @@ pr_poll_publish_release() {
 #   acking actor's eligible snapshot names, so a lower row the other actor owns
 #   survives a close that already moved the watermark past it. Every cause
 #   leaves a head that merely differs from the watermark, so the ordinary
-#   mark-then-wake below both re-anchors onto the lingering row and announces it
-#   a single time, rather than stranding it until the next append.
+#   mark-then-wake below re-anchors onto the lingering row and announces it a
+#   single time - except after a per-actor ack, where the handling marker that
+#   ack leaves behind takes the earlier return and the row keeps waiting.
 #
 # The queue itself is never written, reordered, or consumed, and nothing here
 # touches the recovery episode or the acknowledgement contract.
