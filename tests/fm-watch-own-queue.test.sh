@@ -440,10 +440,6 @@ test_unreadable_marker_degrades_with_one_diagnostic() {
 # read by its failure, not by the zero rows the failed read printed.
 test_unreadable_queue_degrades_with_one_diagnostic() {
   local dir state fakebin out pid rc diagnostics queue
-  if [ "$(id -u)" = 0 ]; then
-    pass "a queue that cannot be read degrades to polling with one diagnostic (skipped as root: mode 000 does not restrict root)"
-    return 0
-  fi
   dir=$(make_case own-queue-unreadable-queue)
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -465,8 +461,15 @@ test_unreadable_queue_degrades_with_one_diagnostic() {
   wait_poll_cycle "$state" "$pid" \
     || fail "the watcher exited before the queue was made unreadable: $(cat "$out")"
   chmod 000 "$queue" || { reap "$pid"; fail "could not make the queue unreadable"; }
-  [ ! -r "$queue" ] \
-    || { chmod 600 "$queue"; reap "$pid"; fail "this process can still read a 000 queue, so the case would not test an unreadable one"; }
+  # One measured condition decides whether this case can run at all: root, a
+  # filesystem that ignores modes (a WSL DrvFs TMPDIR), or CAP_DAC_READ_SEARCH
+  # all leave the queue readable, and none of those is a watcher defect.
+  if [ -r "$queue" ]; then
+    chmod 600 "$queue"
+    reap "$pid"
+    pass "a queue that cannot be read degrades to polling with one diagnostic (skipped: this process can still read a mode 000 queue)"
+    return 0
+  fi
   survives_cycles "$state" "$pid" 4 \
     || { chmod 600 "$queue"; fail "an unreadable queue ended the watcher cycle: $(cat "$out")"; }
   [ ! -s "$out" ] \
@@ -481,6 +484,67 @@ test_unreadable_queue_degrades_with_one_diagnostic() {
   chmod 600 "$queue"
   reap "$pid"
   pass "a queue that cannot be read degrades to polling with one diagnostic"
+}
+
+# T12: a wake whose delivery write FAILED must not leave its row recorded as
+# covered. The watcher's stdout is a plain file (bin/fm-watch-arm.sh) or an
+# operator's terminal, so ENOSPC, EDQUOT, EIO or a closed terminal makes
+# wake()'s write fail; wake() then exits without setting FM_WATCH_DELIVERED_REASON
+# (bin/fm-push-transition-lib.sh), which is the repo's own record of a delivery
+# that happened. /dev/full reproduces that write failure exactly.
+#
+# What this catches: a row permanently marked covered by a close that never
+# delivered it. Every later cycle would read head == delivered and stay silent,
+# so the captain's message would wait for an unrelated close - the unbounded
+# wait this whole change exists to remove, reached through its own bookkeeping.
+test_failed_delivery_leaves_the_row_uncovered() {
+  local dir state fakebin out pid rc mark
+  if [ ! -c /dev/full ]; then
+    pass "a wake whose write failed leaves its row uncovered (skipped: no /dev/full to fail the delivery write)"
+    return 0
+  fi
+  dir=$(make_case own-queue-undelivered)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  append_wake "$state" check "inbox:cap-14" "check: captain inbox note cap-14" \
+    || fail "could not append the durable row"
+
+  # Every write this watcher makes to its wake surface fails with ENOSPC. Its
+  # stderr is captured so the shell's own write diagnostic is evidence the
+  # delivery really was attempted and really did fail.
+  { successor_bg "$state" "$fakebin" /dev/full; } 2> "$dir/err"
+  pid=$!
+  wait_for_exit "$pid" 200
+  rc=$?
+  [ "$rc" -ne 124 ] || fail "the watcher never attempted to deliver the queued row"
+  [ "$rc" -ne 0 ] \
+    || fail "the watcher reported a clean delivery although its wake surface could not be written"
+  [ -s "$dir/err" ] \
+    || fail "the wake surface accepted the write, so this case would not test a failed delivery"
+  mark=$(delivered_mark "$state")
+  [ -z "$mark" ] \
+    || fail "a row that was never delivered was recorded as covered (watermark $mark)"
+  grep -q 'inbox:cap-14' "$state/.wake-queue" \
+    || fail "the undelivered row was consumed from the durable queue"
+
+  # The same row, once a successor can write its wake surface.
+  successor_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 200
+  rc=$?
+  [ "$rc" -ne 124 ] \
+    || fail "the row was never delivered after the wake surface became writable"
+  [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of delivering the row"
+  grep -q '^check: ' "$out" \
+    || fail "the close carried no actionable check reason: $(cat "$out")"
+  mark=$(delivered_mark "$state")
+  [ -n "$mark" ] \
+    || fail "the delivery that did happen recorded no watermark, so the successor would re-deliver it"
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T12_MARK_AFTER_DELIVERED=%s WAKE=%s\n' "$mark" "$(tr '\n' ' ' < "$out")"
+  fi
+  pass "a wake whose write failed leaves its row uncovered for the next cycle"
 }
 
 # T11: a KNOWN, UNREMEDIED GAP, pinned as it actually behaves rather than as the
@@ -741,6 +805,7 @@ test_row_arriving_during_handling_still_closes
 test_unreadable_marker_degrades_with_one_diagnostic
 test_unreadable_queue_degrades_with_one_diagnostic
 test_per_actor_leftover_row_is_not_delivered_while_handling
+test_failed_delivery_leaves_the_row_uncovered
 test_self_enqueued_signal_is_not_redelivered
 test_held_queue_lock_degrades_then_recovers
 test_held_marker_lock_degrades_without_touching_the_queue

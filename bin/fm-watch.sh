@@ -2660,10 +2660,13 @@ pr_poll_publish_release() {
 # head differs from it:
 #
 # - A close means a wake reached its actor, and the wake contract has that actor
-#   drain the whole queue, so every row queued at that moment is covered. The
-#   watermark is therefore written by any delivered close (watcher_cleanup) as
-#   well as by this poll, which is what keeps an ordinary wake - or a supervision
-#   host's own pass-through - from being re-delivered by the next cycle. That
+#   drain the whole queue, so every row queued at that moment is covered. A
+#   delivered close in watcher_cleanup is the ONLY writer of the watermark, so
+#   it advances only on a delivery that actually happened: wake() records that
+#   delivery (FM_WATCH_DELIVERED_REASON) only once its write succeeded, and a
+#   wake whose write failed must leave the row uncovered for the next cycle to
+#   find. That is what keeps an ordinary wake - or a supervision host's own
+#   pass-through - from being re-delivered by the next cycle. That
 #   premise holds universally away, where the branch claims every row including
 #   check rows; attended, a check row stays main-owned and can remain queued
 #   while the watermark has moved past it. KNOWN GAP, pinned by the suite and
@@ -2692,21 +2695,22 @@ pr_poll_publish_release() {
 #   per-actor acknowledgement - bin/fm-wake-drain.sh deletes only the rows the
 #   acking actor's eligible snapshot names, so a lower row the other actor owns
 #   survives a close that already moved the watermark past it. Every cause
-#   leaves a head that merely differs from the watermark, so the ordinary
-#   mark-then-wake below re-anchors onto the lingering row and announces it a
-#   single time - except after a per-actor ack, where the handling marker that
-#   ack leaves behind takes the earlier return and the row keeps waiting.
+#   leaves a head that merely differs from the watermark, so the wake below
+#   announces the lingering row a single time and the close that follows it
+#   re-anchors onto it - except after a per-actor ack, where the handling marker
+#   that ack leaves behind takes the earlier return and the row keeps waiting.
 #
 # The queue itself is never written, reordered, or consumed, and nothing here
 # touches the recovery episode or the acknowledgement contract.
 #
 # This watcher runs unattended for hours, so every failure degrades to the
 # pre-poll behaviour with one diagnostic rather than ending the cycle: a queue
-# that exists but cannot be read, an unreadable marker, an unwritable
-# watermark, or either lock this poll takes still being held when its bounded
-# acquire gives up, all leave delivery to the next arm's recovery path. The
-# queue is durable and append-only, so a skipped tick neither loses nor
-# acknowledges its row; the next tick reads it again.
+# that exists but cannot be read, an unreadable marker, or either lock this
+# poll takes still being held when its bounded acquire gives up, all leave
+# delivery to the next arm's recovery path. The queue is durable and
+# append-only, so a skipped tick neither loses nor acknowledges its row; the
+# next tick reads it again. A watermark the close could not write is the same
+# shape in the other direction: it costs one re-delivered wake, never a row.
 OWN_QUEUE_DELIVERED_MARK="$STATE/.wake-queue.delivered"
 
 # Seconds this poll's own two acquires - the queue lock, and the recovery
@@ -2823,10 +2827,6 @@ own_wake_queue_tick() {
   esac
   delivered=$(own_queue_delivered_seq)
   [ "$head" -ne "$delivered" ] || return 0
-  if ! own_queue_mark_delivered "$head"; then
-    own_queue_diagnose mark-write "the delivered-sequence record could not be written"
-    return 0
-  fi
   wake "check: queued wake pending delivery"
 }
 

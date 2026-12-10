@@ -199,7 +199,8 @@ A row another process appends - a captain inbox note, a sibling script - closes 
 Each cycle therefore reads the queue and the marker together under the queue lock, after the recovery owner above has had its refusal.
 
 What separates new work from work already on its way is one durable watermark, `state/.wake-queue.delivered`, holding the queue sequence the last delivered close covered - a downward re-anchor can lower it.
-A close means a wake reached its actor and that actor drains the whole queue, so every row queued at that moment is covered; the watermark is written by any delivered close (`watcher_cleanup`, bounded by the same cleanup lock bound as the downtime marker) as well as by the poll itself.
+A close means a wake reached its actor and that actor drains the whole queue, so every row queued at that moment is covered.
+A delivered close (`watcher_cleanup`, bounded by the same cleanup lock bound as the downtime marker) is the only writer of that watermark, so it advances only on a delivery that actually happened: the poll never marks a row covered ahead of the wake, and a wake whose write failed leaves the row for the next cycle.
 That premise holds universally in the away posture, where the branch claims every row including check rows.
 Attended, a check-kind row stays main-owned, so it can remain queued while the watermark has already advanced past it.
 Known gap, pinned by the suite rather than fixed here: this poll does not deliver that leftover row. The other actor's drain parks the recovery marker at `*:handling:<gen>` on presentation (`bin/fm-wake-drain.sh`) and the episode is retired only by an acknowledgement that empties the queue, so while the marker stays in handling the poll returns before it ever compares head to watermark, and the row waits for the next unrelated close.
@@ -211,7 +212,8 @@ The head is the highest queued sequence, so a row appended after a lingering low
 A head below the watermark has three causes: a lost sequence counter; rows `fm_wake_queue_prune_task` removed by key; and, routinely, per-actor acknowledgement, since `bin/fm-wake-drain.sh` deletes only the rows the acking actor's eligible snapshot names and a lower row the other actor owns survives a close that already moved the watermark past it.
 Each leaves a head that merely differs from the watermark, so the same close re-anchors onto the lingering row and announces it a single time; after a prune that re-announces the covered rows it left behind once.
 The per-actor case is the exception noted above: the handling marker that acknowledgement leaves behind takes the earlier return, so the poll never reaches that comparison until something else retires the episode.
-An empty queue, a queue that exists but cannot be read, an unreadable marker, a lock still held when the poll's own bounded acquire gives up, and an unwritable watermark are all silent; the last four add one bounded triage-log diagnostic per cause and leave delivery to the next arm's recovery path.
+An empty queue, a queue that exists but cannot be read, an unreadable marker, and a lock still held when the poll's own bounded acquire gives up are all silent; the last three add one bounded triage-log diagnostic per cause and leave delivery to the next arm's recovery path.
+A watermark the close could not write is the same shape in the other direction and is likewise silent: it costs one re-delivered wake, never a row.
 An unreadable queue is decided by the reader's exit status rather than by the zero rows it printed, so it degrades with its diagnostic instead of passing for a drained one.
 Bounding the poll's own two acquires is not a no-wedge guarantee for the whole cycle: `procevent_surface_queued` takes the same queue lock unbounded earlier in the loop whenever rows are queued, so the queue-lock bound here binds only when the queue was empty at that earlier point, and it is the marker-lock bound that protects the handling-successor shape this poll targets.
 The queue is durable and append-only, so a tick that gave up neither loses nor acknowledges its row: the next tick reads it again.
@@ -497,6 +499,7 @@ They also prove that a legacy or handoff-phase watcher marker from an absent rep
 - An unreadable recovery marker leaves the cycle polling with one bounded diagnostic rather than a repeated one.
 - A queue that exists but cannot be read degrades the same way instead of passing for a drained one, which is what a reader deciding emptiness from its output rather than its exit status would get wrong.
 - The queue lock and the recovery marker lock, each held by a live foreign process, each leave the cycle polling for one diagnostic and resume delivering once released; the skipped tick touches neither the row nor the watermark.
+- A wake whose delivery write failed leaves its row uncovered, so a later cycle with a writable wake surface still delivers it; the watermark advances only on a delivery that happened.
 - The known per-actor leftover gap, pinned as it actually behaves: after a real drain presentation parks the marker in handling and only the higher row is consumed, the lower main-owned row is NOT delivered, while a row appended afterwards still is. The case exists so the gap cannot be closed or forgotten silently; when the remedy is authorized its assertion inverts to assert delivery.
 
 `tests/fm-watch-triage.test.sh` proves TERM stops a watcher blocked inside a poll's pane capture and still releases its lock and records an acknowledgeable stop.
