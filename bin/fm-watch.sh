@@ -2666,9 +2666,10 @@ pr_poll_publish_release() {
 #   host's own pass-through - from being re-delivered by the next cycle. That
 #   premise holds universally away, where the branch claims every row including
 #   check rows; attended, a check row stays main-owned and can remain queued
-#   while the watermark has moved past it. That residual is the pre-change wait
-#   for that row, not a new one, and closing it needs an actor-aware watermark
-#   this change does not have.
+#   while the watermark has moved past it, silent until the rows above it are
+#   acknowledged and then announced once by the re-anchor below. That residual
+#   wait is the pre-change one for that row, not a new one, and removing it
+#   needs an actor-aware watermark this change does not have.
 # - It is also what bounds re-closing without a timer: a close exits the process
 #   and leaves the watermark at the queue's head, so one row closes one cycle. A
 #   row already covered, or whose episode is in a handling turn, is silent, and
@@ -2677,12 +2678,16 @@ pr_poll_publish_release() {
 #   queue-then-marker order fm-wake-lib.sh's own arm check uses, so an append is
 #   observed whole. An empty queue is silent, so nothing here closes on a timer
 #   or with nothing to report.
-# - A head BELOW the watermark has two causes: a lost sequence counter, and
-#   fm_wake_queue_prune_task (bin/fm-wake-lib.sh) deleting a task's rows by key.
-#   Either way the head merely differs from the watermark, so the ordinary
-#   mark-then-wake below both re-anchors the watermark and announces once -
-#   which after a prune re-announces the covered rows it left behind a single
-#   time, rather than silencing this poll until the next append.
+# - The head is the HIGHEST queued sequence, so a row appended after a lingering
+#   lower one is never silenced behind it. A head BELOW the watermark has three
+#   causes: a lost sequence counter; fm_wake_queue_prune_task
+#   (bin/fm-wake-lib.sh) deleting a task's rows by key; and, routinely,
+#   per-actor acknowledgement - bin/fm-wake-drain.sh deletes only the rows the
+#   acking actor's eligible snapshot names, so a lower row the other actor owns
+#   survives a close that already moved the watermark past it. Every cause
+#   leaves a head that merely differs from the watermark, so the ordinary
+#   mark-then-wake below both re-anchors onto the lingering row and announces it
+#   a single time, rather than stranding it until the next append.
 #
 # The queue itself is never written, reordered, or consumed, and nothing here
 # touches the recovery episode or the acknowledgement contract.

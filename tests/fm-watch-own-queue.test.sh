@@ -161,6 +161,41 @@ own_queue_diagnostics() {  # <state>
   printf '%s\n' "$n"
 }
 
+# The durable watermark this poll keeps, as the poll itself reads it.
+delivered_mark() {  # <state>
+  cat "$1/.wake-queue.delivered" 2>/dev/null || true
+}
+
+# The sequence the durable queue holds for <key>; the queue record is the
+# persisted contract bin/fm-wake-lib.sh owns.
+queued_seq_for_key() {  # <state> <key>
+  awk -F '\t' -v key="$2" 'NF >= 5 && $4 == key { print $2; exit }' \
+    "$1/.wake-queue" 2>/dev/null
+}
+
+# Delete every queued row ABOVE <seq> and keep every row at or below it. This
+# is the rule bin/fm-wake-drain.sh applies when one actor acknowledges through
+# a cutoff: it removes only the rows that actor's eligible snapshot names, so a
+# lower-sequence row the other actor still owns survives the acknowledgement.
+drop_rows_above() {  # <state> <seq>
+  FM_STATE_OVERRIDE="$1" bash -c '
+    # shellcheck disable=SC1090,SC1091
+    . "$1"
+    cutoff=$2
+    fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || exit 1
+    tmp=$(mktemp "$FM_WAKE_QUEUE.case.XXXXXX") || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; exit 1; }
+    while IFS= read -r line; do
+      seq=$(printf "%s" "$line" | cut -f2)
+      case "$seq" in
+        ""|*[!0-9]*) printf "%s\n" "$line" >> "$tmp" ;;
+        *) [ "$seq" -gt "$cutoff" ] || printf "%s\n" "$line" >> "$tmp" ;;
+      esac
+    done < "$FM_WAKE_QUEUE"
+    chmod 0600 "$tmp" && mv -f "$tmp" "$FM_WAKE_QUEUE" || { rm -f "$tmp"; fm_lock_release "$FM_WAKE_QUEUE_LOCK"; exit 1; }
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$2"
+}
+
 # T1: the defect itself. A check row appended while the watcher is parked and
 # idle must close the cycle on the watcher's own cadence. Without the own-queue
 # poll this watcher polls on forever and the row waits for an unrelated event,
@@ -433,6 +468,84 @@ test_unreadable_queue_degrades_with_one_diagnostic() {
   pass "a queue that cannot be read degrades to polling with one diagnostic"
 }
 
+# T11: a row the watermark already passed must still be delivered once the rows
+# above it are gone. Acknowledgement is per-actor: bin/fm-wake-drain.sh deletes
+# only the rows the acking actor's eligible snapshot names, so attended a
+# main-owned check row lingers under a watermark set by a higher row the branch
+# claimed and acked. The queue head is the HIGHEST queued sequence, so until
+# that higher row is consumed the lingering one is silent; afterwards the head
+# falls BELOW the watermark and the row must surface.
+#
+# What this catches: the silent downward re-anchor the original commit had,
+# which lowered the watermark onto this exact row and returned without
+# delivering, stranding it until some unrelated row was appended.
+test_row_below_watermark_is_delivered_after_peer_ack() {
+  local dir state fakebin out pid rc lingering higher
+  dir=$(make_case own-queue-peer-ack)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/out"
+  append_wake "$state" check "inbox:cap-12" "check: captain inbox note cap-12" \
+    || fail "could not append the main-owned check row"
+  append_wake "$state" signal "cap-task.status" "signal: cap-task reported" \
+    || fail "could not append the branch-claimable signal row"
+  lingering=$(queued_seq_for_key "$state" "inbox:cap-12")
+  higher=$(queued_seq_for_key "$state" "cap-task.status")
+  [ -n "$lingering" ] && [ -n "$higher" ] && [ "$higher" -gt "$lingering" ] \
+    || fail "the fixture did not produce a lingering row below a higher one ($lingering, $higher)"
+
+  # A close covers the whole queue, so the watermark lands on the higher row.
+  successor_bg "$state" "$fakebin" "$dir/first.out"
+  pid=$!
+  wait_for_exit "$pid" 200
+  rc=$?
+  [ "$rc" -eq 0 ] || fail "the first watcher did not deliver the queued rows (status $rc): $(cat "$dir/first.out")"
+  [ "$(delivered_mark "$state")" = "$higher" ] \
+    || fail "the close left the watermark at $(delivered_mark "$state") instead of the queue head $higher"
+
+  # The branch acks through the higher row; the main-owned row stays queued.
+  drop_rows_above "$state" "$lingering" || fail "could not retire the higher row"
+  grep -q 'inbox:cap-12' "$state/.wake-queue" \
+    || fail "the peer acknowledgement removed the lingering row, so there is nothing to strand"
+  grep -q 'cap-task.status' "$state/.wake-queue" \
+    && fail "the peer acknowledgement left the higher row queued, so the head never falls below the watermark"
+
+  successor_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 200
+  rc=$?
+  [ "$rc" -ne 124 ] \
+    || fail "a row the watermark had passed was stranded after its peer row was acknowledged"
+  [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of delivering the lingering row"
+  grep -q '^check: ' "$out" \
+    || fail "the close carried no actionable check reason: $(cat "$out")"
+  [ "$(delivered_mark "$state")" = "$lingering" ] \
+    || fail "the delivery left the watermark at $(delivered_mark "$state") instead of re-anchoring onto $lingering"
+  grep -q 'inbox:cap-12' "$state/.wake-queue" \
+    || fail "the poll consumed the lingering row instead of leaving it for the drain"
+
+  # A row appended after the lingering one is not silenced behind it: the head
+  # is the highest queued sequence, so it differs from the re-anchored mark.
+  successor_bg "$state" "$fakebin" "$dir/third.out"
+  pid=$!
+  survives_cycles "$state" "$pid" 3 \
+    || fail "the successor re-closed for the lingering row it had already delivered: $(cat "$dir/third.out")"
+  [ ! -s "$dir/third.out" ] \
+    || { reap "$pid"; fail "the re-anchored row was announced twice: $(cat "$dir/third.out")"; }
+  append_wake "$state" check "inbox:cap-13" "check: captain inbox note cap-13" \
+    || { reap "$pid"; fail "could not append the later row"; }
+  wait_for_exit "$pid" 200
+  rc=$?
+  [ "$rc" -ne 124 ] \
+    || fail "a row appended after the lingering one was silenced behind it"
+  [ "$rc" -eq 0 ] || fail "the watcher closed with status $rc instead of delivering the later row"
+  if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
+    printf 'T11_LINGERING=%s HIGHER=%s MARK=%s WAKE=%s\n' \
+      "$lingering" "$higher" "$(delivered_mark "$state")" "$(tr '\n' ' ' < "$out")"
+  fi
+  pass "a row below the watermark is delivered once its peer row is acknowledged"
+}
+
 # T7: a cycle that closes for an event the WATCHER itself observed also covers
 # the row it enqueued for that event. Without this the poll re-delivers every
 # ordinary signal wake one cycle later, which is how the supervision host's
@@ -593,6 +706,7 @@ test_in_flight_row_does_not_reclose
 test_row_arriving_during_handling_still_closes
 test_unreadable_marker_degrades_with_one_diagnostic
 test_unreadable_queue_degrades_with_one_diagnostic
+test_row_below_watermark_is_delivered_after_peer_ack
 test_self_enqueued_signal_is_not_redelivered
 test_held_queue_lock_degrades_then_recovers
 test_held_marker_lock_degrades_without_touching_the_queue
