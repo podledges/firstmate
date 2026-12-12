@@ -2695,12 +2695,13 @@ pr_poll_publish_release() {
 #   reason, so a sequence counter lost while rows are queued cannot restart
 #   underneath them. A counter lost while the queue is also empty does restart,
 #   unseen and harmlessly, because no row is left for a low sequence to hide
-#   behind. A head BELOW the watermark then has two causes:
-#   fm_wake_queue_prune_task (bin/fm-wake-lib.sh) deleting a task's rows by key,
-#   and, routinely, per-actor acknowledgement - bin/fm-wake-drain.sh deletes
+#   behind. A head BELOW the watermark then has three causes:
+#   fm_wake_queue_prune_task (bin/fm-wake-lib.sh) deleting a task's rows by key;
+#   routinely, per-actor acknowledgement - bin/fm-wake-drain.sh deletes
 #   only the rows the acking actor's eligible snapshot names, so a lower row the
-#   other actor owns survives a close that already moved the watermark past it.
-#   Both causes
+#   other actor owns survives a close that already moved the watermark past it;
+#   and that unseen counter restart, whose first append lands below a watermark
+#   the last delivered close left at the old head. Each of the three
 #   leaves a head that merely differs from the watermark, so the wake below
 #   announces the lingering row a single time and the close that follows it
 #   re-anchors onto it - except after a per-actor ack, where the handling marker
