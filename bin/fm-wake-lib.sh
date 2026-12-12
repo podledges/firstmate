@@ -2348,7 +2348,7 @@ fm_wake_append() {
 # their own write, then release.
 fm_wake_append_locked() {
   local kind=$1 key=$2 payload=$3 clean_key clean_payload epoch seq seq_file status
-  local recovery_marker bound= queued_head
+  local recovery_marker bound='' queued_head
   if [ -n "${FM_WAKE_DEADLINE:-}" ]; then
     case "$FM_WAKE_DEADLINE" in *[!0-9]*) return 2 ;; esac
     bound=$((FM_WAKE_DEADLINE - SECONDS))
