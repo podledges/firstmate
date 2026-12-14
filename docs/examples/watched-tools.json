@@ -1,4 +1,30 @@
 {
+  "groups": [
+    {
+      "name": "nixOS",
+      "tools": [
+        {
+          "name": "herdr",
+          "command": "herdr",
+          "version_args": ["--version"],
+          "latest": { "run": ["jq", "-r", ".version", "/absolute/path/to/.config/herdr/release-notes.json"] }
+        },
+        {
+          "name": "pi",
+          "command": "pi",
+          "version_args": ["--version"],
+          "latest": { "run": ["npm", "view", "@earendil-works/pi-coding-agent", "version"] },
+          "update": { "run": ["npm", "install", "-g", "@earendil-works/pi-coding-agent@latest"] }
+        },
+        {
+          "name": "claude-code",
+          "command": "claude",
+          "version_args": ["--version"],
+          "latest": { "run": ["npm", "view", "@anthropic-ai/claude-code", "version"] }
+        }
+      ]
+    }
+  ],
   "tools": [
     {
       "name": "firstmate",
@@ -9,16 +35,15 @@
       "git": { "repo": "/absolute/path/to/agents-on-the-go", "remote": "origin", "branch": "mainline" }
     },
     {
-      "name": "herdr",
-      "command": "herdr",
-      "version_args": ["--version"]
-    },
-    {
       "name": "no-mistakes",
       "command": "no-mistakes",
       "version_args": ["--version"],
       "announce_args": ["--help"],
       "announce_pattern": "A new version of no-mistakes is available: [^ ]+ -> [^ ]+"
     }
-  ]
+  ],
+  "triggers": {
+    "daily": { "at": "09:00" },
+    "herdr-start": { "socket": "/absolute/path/to/.config/herdr/herdr.sock" }
+  }
 }

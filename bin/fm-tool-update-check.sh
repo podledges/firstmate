@@ -43,7 +43,17 @@
 #
 # The watched tools live in config/watched-tools.json, which is local and
 # gitignored, and is never propagated to another home. Adding a tool is a config
-# edit, never a code change. docs/configuration.md owns that schema.
+# edit, never a code change. docs/configuration.md owns that schema, and
+# fm-tool-registry-lib.sh is the one reader of it.
+#
+# A watched tool may sit in a named group, and a group is the only thing this
+# check notifies about. When a sweep finds a grouped tool behind, it raises one
+# Windows toast naming the group and the tools behind it, repeats that at most
+# once every 24 hours while the same set stays behind, and stops as soon as
+# nothing in the group is behind. A registry with no groups raises nothing, so
+# this stays the pure reporting check it has always been for anyone who has not
+# opted in. The toast is still reporting: this script installs nothing and
+# repairs nothing, and fm-tool-group.sh owns the update action.
 #
 # Probing costs real time, so `check` runs its probes at most once per
 # FM_TOOL_UPDATE_INTERVAL (default 900, 0 disables the gate, otherwise 60..86400)
@@ -77,6 +87,14 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/watched-tools.json"
 RECORD="$STATE/.tool-updates"
+NOTIFY_RECORD="$STATE/.tool-updates-notify"
+NOTIFY_SCHEMA=fm-tool-update-notify-v1
+# A day, which is the cadence the captain asked for. Overridable so a test can
+# drive the repeat gate without waiting a day.
+NOTIFY_INTERVAL=${FM_TOOL_UPDATE_NOTIFY_INTERVAL:-86400}
+# Overridable so the repeat cadence can be driven by a test on a host with no
+# Windows side at all, which is every portable CI runner this repo uses.
+TOAST_BIN="${FM_WINDOWS_TOAST_BIN:-$SCRIPT_DIR/fm-windows-toast.sh}"
 CHECK_ID=tool-updates
 CHECK_SHIM="$STATE/$CHECK_ID.check.sh"
 CHECK_TRUST="$STATE/$CHECK_ID.check-trust"
@@ -94,6 +112,8 @@ MAX_LINE=1000
 . "$SCRIPT_DIR/fm-line-cap-lib.sh"
 # shellcheck source=bin/fm-check-lib.sh
 . "$SCRIPT_DIR/fm-check-lib.sh"
+# shellcheck source=bin/fm-tool-registry-lib.sh
+. "$SCRIPT_DIR/fm-tool-registry-lib.sh"
 
 usage() {
   cat <<'EOF'
@@ -197,6 +217,13 @@ real_epoch() { date +%s; }
 FINDINGS=
 DEADLINE=0
 INCOMPLETE_REPORTED=0
+# One "<group><US><tool>" line per tool found behind, which is what the
+# notification acts on. A check failure never lands here: not knowing what a copy
+# is cannot be reported to the captain as an update waiting for him.
+BEHIND=
+# The group of the tool being swept right now, so emit_behind records membership
+# without every finding site having to carry it.
+CURRENT_GROUP=
 
 # Each finding is flattened to a single line here, because the whole report must
 # stay one line for the wake record.
@@ -208,6 +235,16 @@ emit() {
   else
     FINDINGS="$FINDINGS; $text"
   fi
+}
+
+# The same finding as emit, plus the fact that this named tool is behind. Every
+# site that reports a tool as behind goes through here, so the notification and
+# the report line can never disagree about which tools are behind.
+emit_behind() {
+  local name=$1 text=$2
+  emit "$text"
+  BEHIND="$BEHIND$CURRENT_GROUP$FIELD_SEP$name
+"
 }
 
 budget_exhausted() {
@@ -283,104 +320,13 @@ commit_phrase() {
 
 # --- watched tool registry --------------------------------------------------
 
-CONFIG_PROBLEM=
+# fm-tool-registry-lib.sh owns the schema, its validation, and the record
+# stream, so this check and fm-tool-group.sh cannot drift into two readings of
+# one file. The two names below keep this script reading the way it always has.
 
-# jq can check that an announce_pattern is a non-empty single-line string, but
-# only grep can say whether it compiles as an extended regular expression. A
-# pattern grep refuses would silently disable that tool's update source, which is
-# the exact failure this script exists to prevent.
-announce_pattern_usable() {
-  local pattern=$1 status
-  printf '%s' '' | grep -qE -- "$pattern" 2>/dev/null
-  status=$?
-  [ "$status" -le 1 ]
-}
+config_validate() { fm_tool_registry_validate "$CONFIG"; }
 
-# Deliberately separate from config_validate, and asked only by arm. Arming is a
-# deliberate operator action that should fail loudly, but a sweep must not treat
-# one tool's unusable pattern as a reason to stop watching every other tool: that
-# would let a one character typo turn the PATH skew detector off. So `check`
-# reports this per tool instead, in command_findings.
-config_announce_patterns_usable() {
-  local name announce
-  while IFS=$FIELD_SEP read -r name _ _ announce _; do
-    [ -n "$announce" ] || continue
-    if ! announce_pattern_usable "$announce"; then
-      CONFIG_PROBLEM="tool $name announce_pattern is not a usable extended regular expression"
-      return 1
-    fi
-  done < <(config_records)
-  return 0
-}
-
-config_validate() {
-  local problem status
-  if ! command -v jq >/dev/null 2>&1; then
-    CONFIG_PROBLEM='jq is required to read the watched tool registry'
-    return 1
-  fi
-  problem=$(jq -r '
-    def tool_problem($t):
-      if ($t | type) != "object" then "every entry in tools must be an object"
-      elif ($t.name | type) != "string" or ($t.name | length) == 0 then "every tool needs a non-empty name"
-      elif ($t.name | test("^[A-Za-z0-9._+-]+$") | not) then "tool name \($t.name) may use only letters, digits, dot, underscore, plus, and dash"
-      elif ($t | has("command") | not) and ($t | has("git") | not) then "tool \($t.name) needs command, git, or both"
-      elif ($t | has("command")) and (($t.command | type) != "string" or ($t.command | test("^[A-Za-z0-9._+-]+$") | not)) then "tool \($t.name) command must be a bare executable name"
-      elif ($t | has("version_args")) and (($t.version_args | type) != "array" or ($t.version_args | length) == 0) then "tool \($t.name) version_args must be a non-empty array"
-      elif ($t | has("version_args")) and ([$t.version_args[] | select((type != "string") or (test("^[A-Za-z0-9._=+/:-]+$") | not))] | length) > 0 then "tool \($t.name) version_args must be simple flag strings without spaces"
-      elif ($t | has("announce_pattern")) and (($t.announce_pattern | type) != "string" or ($t.announce_pattern | length) == 0 or ($t.announce_pattern | test("[[:cntrl:]]"))) then "tool \($t.name) announce_pattern must be a non-empty single-line string"
-      elif ($t | has("announce_pattern")) and (($t | has("command")) | not) then "tool \($t.name) announce_pattern needs command"
-      elif ($t | has("announce_args")) and (($t.announce_args | type) != "array" or ($t.announce_args | length) == 0) then "tool \($t.name) announce_args must be a non-empty array"
-      elif ($t | has("announce_args")) and ([$t.announce_args[] | select((type != "string") or (test("^[A-Za-z0-9._=+/:-]+$") | not))] | length) > 0 then "tool \($t.name) announce_args must be simple flag strings without spaces"
-      elif ($t | has("announce_args")) and (($t | has("announce_pattern")) | not) then "tool \($t.name) announce_args needs announce_pattern"
-      elif ($t | has("git")) and (($t.git | type) != "object") then "tool \($t.name) git must be an object"
-      elif ($t | has("git")) and (($t.git.repo | type) != "string" or ($t.git.repo | startswith("/") | not) or ($t.git.repo | test("[[:cntrl:]]"))) then "tool \($t.name) git.repo must be an absolute path on one line"
-      elif ($t | has("git")) and ($t.git | has("remote")) and (($t.git.remote | type) != "string" or ($t.git.remote | test("^[A-Za-z0-9._-]+$") | not)) then "tool \($t.name) git.remote must be a simple remote name"
-      elif ($t | has("git")) and ($t.git | has("branch")) and (($t.git.branch | type) != "string" or ($t.git.branch | test("^[A-Za-z0-9._/-]+$") | not)) then "tool \($t.name) git.branch must be a simple branch name"
-      else empty
-      end;
-    def problems:
-      if type != "object" then ["the top level must be an object"]
-      elif (.tools | type) != "array" then ["tools must be an array"]
-      elif (.tools | length) == 0 then ["tools must list at least one tool"]
-      else
-        [.tools[] | tool_problem(.)]
-        + (if ([.tools[].name] | unique | length) != (.tools | length) then ["tool names must be unique"] else [] end)
-      end;
-    problems | .[0] // "ok"
-  ' "$CONFIG" 2>/dev/null)
-  status=$?
-  if [ "$status" -ne 0 ] || [ -z "$problem" ]; then
-    CONFIG_PROBLEM='the watched tool registry is not valid JSON'
-    return 1
-  fi
-  if [ "$problem" != ok ]; then
-    CONFIG_PROBLEM=$problem
-    return 1
-  fi
-  CONFIG_PROBLEM=
-  return 0
-}
-
-# One record per tool, in config order. Fields are joined with the unit
-# separator rather than a tab, because tab is IFS whitespace and `read` would
-# collapse the empty fields that an optional key leaves behind.
-FIELD_SEP=$(printf '\037')
-
-config_records() {
-  jq -r '
-    .tools[] | [
-      .name,
-      (.command // ""),
-      ((.version_args // ["--version"]) | join(" ")),
-      (.announce_pattern // ""),
-      ((.announce_args // .version_args // ["--version"]) | join(" ")),
-      (.git.repo // ""),
-      (.git.remote // "origin"),
-      (.git.branch // "")
-    ] | join("\u001f")
-  ' "$CONFIG" 2>/dev/null
-}
+config_records() { fm_tool_registry_records "$CONFIG"; }
 
 # --- PATH probes ------------------------------------------------------------
 
@@ -412,8 +358,9 @@ probe_output() {
 }
 
 command_findings() {
-  local name=$1 command_name=$2 args_joined=$3 announce=$4 announce_args=$5
+  local name=$1 command_name=$2 args_joined=$3 announce=$4 announce_args=$5 latest_run=$6
   local hit out version matched announce_out status matched_line announced_version
+  local latest_out latest_version
   local resolved_path='' resolved_version='' resolved_out=''
   local best_path='' best_version='' unreadable='' hits=''
 
@@ -494,8 +441,34 @@ EOF
         # naming a version already installed is not an available update.
         if [ -z "$announced_version" ] || [ -z "$best_version" ] \
           || version_newer "$announced_version" "$best_version"; then
-          emit "$name update available: $matched_line"
+          emit_behind "$name" "$name update available: $matched_line"
         fi
+      fi
+    fi
+  fi
+
+  if [ -n "$latest_run" ]; then
+    # A published version this host has no way to see from its own installed
+    # copies. The command that answers is declared, never guessed, because only
+    # the operator knows where a given tool is published.
+    if budget_exhausted; then
+      emit "$name check failed: the time budget ran out before the published version was asked"
+    else
+      # shellcheck disable=SC2086  # deliberate split on validated space-free tokens
+      latest_out=$(fm_run_timed "$(probe_bound)" $latest_run 2>&1)
+      status=$?
+      latest_version=$(parse_version "$latest_out")
+      if [ "$status" -eq 124 ]; then
+        emit "$name check failed: the published version source did not answer"
+      elif [ "$status" -ne 0 ] || [ -z "$latest_version" ]; then
+        # A source that was asked and gave no readable version is a failure, not
+        # an answer of "nothing newer": reading it as current is how a silently
+        # broken source turns into a host that is behind and never says so.
+        emit "$name check failed: the published version source did not report a version"
+      elif [ -z "$best_version" ]; then
+        emit "$name check failed: $latest_version is published but no installed copy reported a version to compare"
+      elif version_newer "$latest_version" "$best_version"; then
+        emit_behind "$name" "$name update available: $latest_version is published and $best_version is installed"
       fi
     fi
   fi
@@ -509,7 +482,7 @@ EOF
 
   if [ -n "$best_version" ] && [ "$best_path" != "$resolved_path" ] \
     && version_newer "$best_version" "$resolved_version"; then
-    emit "$name update not in effect: PATH resolves $resolved_version at $resolved_path but $best_version is installed at $best_path"
+    emit_behind "$name" "$name update not in effect: PATH resolves $resolved_version at $resolved_path but $best_version is installed at $best_path"
   fi
 
   if [ -n "$unreadable" ]; then
@@ -650,12 +623,12 @@ git_findings() {
       ''|*[!0-9]*|0) count= ;;
     esac
     if [ -n "$count" ]; then
-      emit "$name update available: $local_label is $(commit_phrase "$count") behind $remote/$branch"
+      emit_behind "$name" "$name update available: $local_label is $(commit_phrase "$count") behind $remote/$branch"
       return 0
     fi
   fi
 
-  emit "$name update available: $remote/$branch is at $short which this copy does not have"
+  emit_behind "$name" "$name update available: $remote/$branch is at $short which this copy does not have"
   return 0
 }
 
@@ -702,11 +675,153 @@ record_write() {
   return 0
 }
 
+# --- notification -----------------------------------------------------------
+#
+# state/.tool-updates-notify holds one line per group that was outstanding at the
+# last toast, with the epoch of that toast and the exact set of tools it named.
+# A group drops out of the record as soon as nothing in it is behind, which is
+# both how notifying stops and how a returning condition notifies again rather
+# than waiting out the rest of a day it never used.
+#
+#   fm-tool-update-notify-v1
+#   group=<name> epoch=<seconds> behind=<tool,tool>
+
+NOTIFY_LINES=
+
+notify_record_read() {
+  local line first=1
+  NOTIFY_LINES=
+  [ -f "$NOTIFY_RECORD" ] || return 0
+  while IFS= read -r line; do
+    if [ "$first" = 1 ]; then
+      first=0
+      [ "$line" = "$NOTIFY_SCHEMA" ] || return 0
+      continue
+    fi
+    case "$line" in
+      group=*) NOTIFY_LINES="$NOTIFY_LINES$line
+" ;;
+    esac
+  done < "$NOTIFY_RECORD"
+  return 0
+}
+
+# notify_record_field <group> <epoch|behind>: the recorded value for one group,
+# or the empty string when that group was not outstanding at the last toast.
+notify_record_field() {
+  local want=$1 field=$2 line rest value
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    rest=${line#group=}
+    case "$rest" in
+      "$want "*) ;;
+      *) continue ;;
+    esac
+    rest=${rest#"$want "}
+    case " $rest" in
+      *" $field="*)
+        value=${rest#*"$field="}
+        printf '%s\n' "${value%% *}"
+        return 0
+        ;;
+    esac
+  done <<EOF
+$NOTIFY_LINES
+EOF
+  return 0
+}
+
+notify_record_write() {
+  local content=$1 tmp
+  if [ -z "$content" ]; then
+    rm -f -- "$NOTIFY_RECORD"
+    return 0
+  fi
+  tmp=$(mktemp "$NOTIFY_RECORD.XXXXXX" 2>/dev/null) || return 1
+  chmod 0600 "$tmp" 2>/dev/null || { rm -f -- "$tmp"; return 1; }
+  {
+    printf '%s\n' "$NOTIFY_SCHEMA"
+    printf '%s' "$content"
+  } > "$tmp" || { rm -f -- "$tmp"; return 1; }
+  mv -f -- "$tmp" "$NOTIFY_RECORD" || { rm -f -- "$tmp"; return 1; }
+  return 0
+}
+
+# The groups that have at least one tool behind, in the order the registry
+# declares them, and the behind tools of each as a stable comma separated set.
+notify_groups() {
+  local group name seen=''
+  while IFS=$FIELD_SEP read -r group name; do
+    [ -n "$group" ] || continue
+    case " $seen " in
+      *" $group "*) continue ;;
+    esac
+    seen="$seen $group"
+    printf '%s\n' "$group"
+  done <<EOF
+$BEHIND
+EOF
+}
+
+notify_group_tools() {
+  local want=$1 group name
+  while IFS=$FIELD_SEP read -r group name; do
+    [ "$group" = "$want" ] || continue
+    printf '%s\n' "$name"
+  done <<EOF
+$BEHIND
+EOF
+}
+
+# One toast per outstanding group, at most once per NOTIFY_INTERVAL while the
+# same tools stay behind. A changed set is news rather than a repeat, so it is
+# raised at once instead of waiting out the remainder of the previous interval.
+#
+# The toast is best effort by design: a host with no Windows side, or a toast
+# that will not go out, must not stop the check from printing its report line,
+# which is the captain's other way of hearing about this.
+notify_run() {
+  local now content group tools behind_set last_epoch last_set title body
+  [ -n "$BEHIND" ] || { notify_record_write ''; return 0; }
+  notify_record_read
+  now=$(record_epoch_now)
+  content=
+  while IFS= read -r group; do
+    [ -n "$group" ] || continue
+    tools=$(notify_group_tools "$group" | sort -u)
+    behind_set=$(printf '%s' "$tools" | tr '\n' ',')
+    behind_set=${behind_set%,}
+    last_epoch=$(notify_record_field "$group" epoch)
+    last_set=$(notify_record_field "$group" behind)
+    case "$last_epoch" in
+      ''|*[!0-9]*) last_epoch=0 ;;
+    esac
+    if [ "$behind_set" = "$last_set" ] && [ "$last_epoch" -gt 0 ] \
+      && [ "$now" -ge "$last_epoch" ] && [ $((now - last_epoch)) -lt "$NOTIFY_INTERVAL" ]; then
+      # Still the same outstanding state inside the same interval: keep the
+      # epoch it was first raised at, so the next repeat lands a day after the
+      # toast rather than a day after the most recent scan.
+      content="${content}group=$group epoch=$last_epoch behind=$behind_set
+"
+      continue
+    fi
+    title="$group updates available"
+    body="behind: $(printf '%s' "$tools" | tr '\n' ' ')"
+    if [ -x "$TOAST_BIN" ]; then
+      "$TOAST_BIN" "$title" "$body" >/dev/null 2>&1 || true
+    fi
+    content="${content}group=$group epoch=$now behind=$behind_set
+"
+  done < <(notify_groups)
+  notify_record_write "$content" || true
+  return 0
+}
+
 # --- actions ----------------------------------------------------------------
 
 action_check() {
   local name command_name args_joined announce announce_args repo remote branch
-  local line now
+  local group latest_run line now
 
   [ -f "$CONFIG" ] || return 0
 
@@ -726,12 +841,14 @@ action_check() {
   if ! config_validate; then
     emit "watched tool registry: $CONFIG_PROBLEM"
   else
-    while IFS=$FIELD_SEP read -r name command_name args_joined announce announce_args repo remote branch; do
+    while IFS=$FIELD_SEP read -r name command_name args_joined announce announce_args repo remote branch group _ latest_run; do
       [ -n "$name" ] || continue
       budget_allows "$name" || break
-      [ -z "$command_name" ] || command_findings "$name" "$command_name" "$args_joined" "$announce" "$announce_args"
+      CURRENT_GROUP=$group
+      [ -z "$command_name" ] || command_findings "$name" "$command_name" "$args_joined" "$announce" "$announce_args" "$latest_run"
       [ -z "$repo" ] || git_findings "$name" "$repo" "$remote" "$branch"
     done < <(config_records)
+    CURRENT_GROUP=
   fi
 
   line=
@@ -753,6 +870,8 @@ action_check() {
     printf '%s\n' "$line"
   fi
   record_write "$FINDINGS" || true
+  # After the report, so a toast that goes wrong can never cost the report line.
+  notify_run
   return 0
 }
 
@@ -856,7 +975,7 @@ action_arm() {
     printf 'fm-tool-update-check: no watched tool registry at %s\n' "$CONFIG" >&2
     return 1
   fi
-  if ! config_validate || ! config_announce_patterns_usable; then
+  if ! config_validate || ! config_announce_patterns_usable "$CONFIG"; then
     printf 'fm-tool-update-check: %s (%s)\n' "$CONFIG_PROBLEM" "$CONFIG" >&2
     return 1
   fi
@@ -901,7 +1020,7 @@ action_arm() {
 }
 
 action_disarm() {
-  rm -f -- "$CHECK_SHIM" "$CHECK_TRUST" "$RECORD"
+  rm -f -- "$CHECK_SHIM" "$CHECK_TRUST" "$RECORD" "$NOTIFY_RECORD"
   printf 'disarmed: state/%s.check.sh\n' "$CHECK_ID"
   return 0
 }
