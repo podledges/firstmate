@@ -454,8 +454,13 @@ EOF
     if budget_exhausted; then
       emit "$name check failed: the time budget ran out before the published version was asked"
     else
+      # Stdout only, unlike the version and announcement probes. Those merge
+      # stderr because a tool answers a version question on either stream, while
+      # latest.run is a dedicated question whose answer is on stdout: an npm
+      # warning naming an unrelated version would otherwise be read as the
+      # published version and raise a toast for a release that does not exist.
       # shellcheck disable=SC2086  # deliberate split on validated space-free tokens
-      latest_out=$(fm_run_timed "$(probe_bound)" $latest_run 2>&1)
+      latest_out=$(fm_run_timed "$(probe_bound)" $latest_run 2>/dev/null)
       status=$?
       latest_version=$(parse_version "$latest_out")
       if [ "$status" -eq 124 ]; then
@@ -777,9 +782,16 @@ EOF
 # same tools stay behind. A changed set is news rather than a repeat, so it is
 # raised at once instead of waiting out the remainder of the previous interval.
 #
-# The toast is best effort by design: a host with no Windows side, or a toast
-# that will not go out, must not stop the check from printing its report line,
-# which is the captain's other way of hearing about this.
+# The interval is started by a toast that actually went out. fm-windows-toast.sh
+# exits 0 only when PowerShell reported the toast as shown, and every other
+# outcome is a refusal with a reason, so that status is what decides whether the
+# group is recorded as notified. Recording a toast that never reached the desktop
+# would buy a day of silence the captain never heard anything for; a toast that
+# failed is simply retried on the next sweep.
+#
+# What stays best effort is the report line: a toast that will not go out must
+# never stop the check from printing it, because that line is the captain's
+# other way of hearing about this.
 notify_run() {
   local now content group tools behind_set last_epoch last_set title body
   [ -n "$BEHIND" ] || { notify_record_write ''; return 0; }
@@ -807,11 +819,10 @@ notify_run() {
     fi
     title="$group updates available"
     body="behind: $(printf '%s' "$tools" | tr '\n' ' ')"
-    if [ -x "$TOAST_BIN" ]; then
-      "$TOAST_BIN" "$title" "$body" >/dev/null 2>&1 || true
-    fi
-    content="${content}group=$group epoch=$now behind=$behind_set
+    if [ -x "$TOAST_BIN" ] && "$TOAST_BIN" "$title" "$body" >/dev/null 2>&1; then
+      content="${content}group=$group epoch=$now behind=$behind_set
 "
+    fi
   done < <(notify_groups)
   notify_record_write "$content" || true
   return 0
@@ -841,7 +852,7 @@ action_check() {
   if ! config_validate; then
     emit "watched tool registry: $CONFIG_PROBLEM"
   else
-    while IFS=$FIELD_SEP read -r name command_name args_joined announce announce_args repo remote branch group _ latest_run; do
+    while IFS=$FIELD_SEP read -r name command_name args_joined announce announce_args repo remote branch group _ latest_run _; do
       [ -n "$name" ] || continue
       budget_allows "$name" || break
       CURRENT_GROUP=$group

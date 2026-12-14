@@ -840,6 +840,54 @@ test_a_check_failure_is_not_notified_as_an_update_waiting() {
   pass "a check failure is reported but never notified as an update waiting"
 }
 
+test_a_toast_that_did_not_go_out_is_retried_on_the_next_sweep() {
+  local home log path attempts
+  # The 24-hour interval is the captain's silence, so only a toast that was
+  # actually delivered may start it. A toast that failed and was recorded as
+  # delivered buys a day of quiet nothing was heard for, which is exactly the
+  # silence this notification exists to end.
+  home=$(skewed_group_home notify-retry nixOS)
+  path=$(fixture_path "$TMP_ROOT/notify-retry/old/bin:$TMP_ROOT/notify-retry/new/bin")
+  log="$TMP_ROOT/notify-retry/toasts.log"
+  : > "$log"
+  # A toast binary that records the attempt and refuses, the way
+  # fm-windows-toast.sh refuses when PowerShell never reported the toast shown.
+  cat > "$TMP_ROOT/notify-retry/failing-toast.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s|%s\n' "$1" "$2" >> "$FM_TOAST_LOG"
+exit 1
+SH
+  chmod 0755 "$TMP_ROOT/notify-retry/failing-toast.sh"
+
+  env FM_CHECK_TIMEOUT=30 FM_HOME="$home" PATH="$path" FM_TOOL_UPDATE_INTERVAL=0 \
+    FM_WINDOWS_TOAST_BIN="$TMP_ROOT/notify-retry/failing-toast.sh" FM_TOAST_LOG="$log" \
+    FM_TOOL_UPDATE_NOW=1800000000 "$CHECK" >/dev/null 2>&1
+  attempts=$(toast_count "$log")
+  [ "$attempts" = 1 ] || fail "the first sweep attempted $attempts toasts, expected 1"
+  assert_absent "$home/state/.tool-updates-notify" \
+    "a toast that never went out was recorded as delivered, which starts a day of silence"
+
+  # A minute later, far inside the interval a delivered toast would have bought.
+  env FM_CHECK_TIMEOUT=30 FM_HOME="$home" PATH="$path" FM_TOOL_UPDATE_INTERVAL=0 \
+    FM_WINDOWS_TOAST_BIN="$TMP_ROOT/notify-retry/failing-toast.sh" FM_TOAST_LOG="$log" \
+    FM_TOOL_UPDATE_NOW=1800000060 "$CHECK" >/dev/null 2>&1
+  attempts=$(toast_count "$log")
+  [ "$attempts" = 2 ] || fail "the next sweep attempted $attempts toasts in total, so a failed toast was not retried"
+
+  # And the moment the Windows side answers, the toast is recorded and the
+  # interval starts, so the retry does not become a toast on every sweep.
+  env FM_CHECK_TIMEOUT=30 FM_HOME="$home" PATH="$path" FM_TOOL_UPDATE_INTERVAL=0 \
+    FM_WINDOWS_TOAST_BIN="$TOAST_STUB" FM_TOAST_LOG="$log" \
+    FM_TOOL_UPDATE_NOW=1800000120 "$CHECK" >/dev/null 2>&1
+  assert_present "$home/state/.tool-updates-notify" "a delivered toast was not recorded"
+  env FM_CHECK_TIMEOUT=30 FM_HOME="$home" PATH="$path" FM_TOOL_UPDATE_INTERVAL=0 \
+    FM_WINDOWS_TOAST_BIN="$TOAST_STUB" FM_TOAST_LOG="$log" \
+    FM_TOOL_UPDATE_NOW=1800000180 "$CHECK" >/dev/null 2>&1
+  attempts=$(toast_count "$log")
+  [ "$attempts" = 3 ] || fail "a sweep after a delivered toast raised another one inside the interval"
+  pass "a toast that did not go out is retried on the next sweep, and a delivered one starts the interval"
+}
+
 test_a_toast_that_cannot_be_raised_never_costs_the_report() {
   local home log out
   # The report line is the captain's other way of hearing this. A Windows side
@@ -884,6 +932,34 @@ test_a_declared_published_version_already_installed_is_silent() {
   run_check "$home" "$(fixture_path "$dir")" "$out"
   [ ! -s "$out" ] || fail "a published version already installed was reported as available: $(cat "$out")"
   pass "a published version already installed is not reported as an available update"
+}
+
+test_the_published_version_is_read_from_the_answer_not_from_a_diagnostic() {
+  local home dir out report
+  # npm writes its diagnostics to stderr ahead of the answer, and an
+  # EBADENGINE warning names an unrelated version. Merging the two streams makes
+  # the first dotted number in the warning the published version, which reports
+  # an update to a release that does not exist; a lower number there hides a
+  # real update instead. The answer to this question is on stdout.
+  home=$(make_home latest-stderr)
+  dir="$TMP_ROOT/latest-stderr/bin"
+  make_copy "$dir" "$TOOL" 'herdr 0.8.2'
+  mkdir -p "$dir"
+  cat > "$dir/latest-fixture" <<'SH'
+#!/usr/bin/env bash
+printf 'npm WARN EBADENGINE Unsupported engine { required: { node: >=18.0.0 } }\n' >&2
+printf '0.9.5\n'
+SH
+  chmod 0755 "$dir/latest-fixture"
+  write_config "$home" "{\"tools\":[{\"name\":\"herdr\",\"command\":\"$TOOL\",\"latest\":{\"run\":[\"latest-fixture\"]}}]}"
+  out="$home/out.txt"
+  run_check "$home" "$(fixture_path "$dir")" "$out"
+  report=$(cat "$out")
+  assert_contains "$report" "herdr update available: 0.9.5 is published and 0.8.2 is installed" \
+    "the published version was not read from the source's own answer"
+  assert_not_contains "$report" "18.0.0" \
+    "a version named in a diagnostic on stderr was read as the published version"
+  pass "the published version is read from the source's answer, never from a diagnostic on stderr"
 }
 
 test_a_published_version_source_that_says_nothing_is_a_failure_not_a_pass() {
@@ -938,6 +1014,24 @@ test_malformed_registry_is_reported_not_ignored() {
   run_check "$home" "$PATH" "$out"
   assert_contains "$(cat "$out")" "tool herdr announce_args needs announce_pattern" "a command to search with no pattern to search for was accepted"
   pass "a malformed registry is reported instead of quietly skipped"
+}
+
+test_a_group_that_is_not_an_object_is_named_rather_than_called_invalid_json() {
+  local home out report
+  # Writing groups as a list of names is the plausible mistake, and the file is
+  # perfectly valid JSON. Reporting it as invalid JSON sends the operator
+  # hunting for a syntax error that does not exist, so the registry has to name
+  # the shape it actually objects to.
+  home=$(make_home group-not-object)
+  write_config "$home" "{\"groups\":[\"nixOS\"],\"tools\":[{\"name\":\"herdr\",\"command\":\"$TOOL\"}]}"
+  out="$home/out.txt"
+  run_check "$home" "$PATH" "$out"
+  report=$(cat "$out")
+  assert_contains "$report" "every entry in groups must be an object" \
+    "a non-object group entry was not named as the problem"
+  assert_not_contains "$report" "not valid JSON" \
+    "valid JSON was reported as invalid JSON"
+  pass "a group entry that is not an object is named, not reported as invalid JSON"
 }
 
 test_findings_are_reported_once_until_they_change() {
@@ -1340,6 +1434,9 @@ test_notifying_stops_once_nothing_in_the_group_is_behind
 test_a_returning_condition_notifies_again_without_waiting_out_the_day
 test_a_check_failure_is_not_notified_as_an_update_waiting
 test_a_toast_that_cannot_be_raised_never_costs_the_report
+test_a_toast_that_did_not_go_out_is_retried_on_the_next_sweep
 test_a_declared_published_version_newer_than_installed_is_reported
 test_a_declared_published_version_already_installed_is_silent
+test_the_published_version_is_read_from_the_answer_not_from_a_diagnostic
 test_a_published_version_source_that_says_nothing_is_a_failure_not_a_pass
+test_a_group_that_is_not_an_object_is_named_rather_than_called_invalid_json

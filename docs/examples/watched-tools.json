@@ -21,6 +21,17 @@
           "command": "claude",
           "version_args": ["--version"],
           "latest": { "run": ["npm", "view", "@anthropic-ai/claude-code", "version"] }
+        },
+        {
+          "name": "omniroute",
+          "command": "omniroute",
+          "version_args": ["--version"],
+          "latest": { "run": ["npm", "view", "omniroute", "version"] },
+          "update": {
+            "run": ["npm", "install", "-g", "omniroute@latest"],
+            "restart": ["systemctl", "--user", "restart", "omniroute"],
+            "verify": ["systemctl", "--user", "is-active", "omniroute"]
+          }
         }
       ]
     }

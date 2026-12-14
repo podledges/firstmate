@@ -1490,7 +1490,11 @@ This section is the single owner of the canonical schema.
       "announce_pattern": "<optional extended regex matching the tool's own update announcement>",
       "announce_args": ["<optional args for the command that carries that announcement, default version_args>"],
       "latest": { "run": ["<optional command that prints the latest published version>"] },
-      "update": { "run": ["<optional command that updates this tool>"] },
+      "update": {
+        "run": ["<optional command that updates this tool>"],
+        "restart": ["<optional command that makes the new build take effect>"],
+        "verify": ["<optional command that proves it took effect>"]
+      },
       "git": {
         "repo": "<optional absolute path to a local clone>",
         "remote": "<optional remote name, default origin>",
@@ -1518,7 +1522,10 @@ Every key above is optional except a tool's `name`, so a registry that lists onl
 - A `latest` entry names a command that prints the latest published version, which is the only way to see a release this host has no copy of at all; it is compared against the newest installed copy found and needs `command`.
 - A `latest` source that cannot be reached, or answers with no readable version, is a check failure rather than a silent pass, because a quietly broken source otherwise reads exactly like a host that is current.
 - An `update` entry names the command that updates that tool, and only [`bin/fm-tool-group.sh`](../bin/fm-tool-group.sh) ever runs it; the check never does.
-- Both `latest.run` and `update.run` must start with a bare executable name and carry simple arguments without spaces, and they are run with no shell, so nothing in this file is interpreted as shell syntax.
+- `update.restart` and `update.verify` are optional, so a tool that is not a service declares neither. When they are present the group update runs `run`, then `restart`, then `verify`, and stops at the first of them that fails.
+- A failing `restart` or `verify` makes that tool a failure even though the install itself succeeded, because installing a new build and running it are different things: a service keeps serving the build it started with, and an update that did not take effect is the condition this tooling exists to catch.
+- `verify` is any command that proves the update took effect. `systemctl --user is-active <unit>` answers whether the service is running, and the argument charset also permits a URL, so a reachability probe such as `curl -fsS http://127.0.0.1:<port>/<path>` expresses "verify the service is listening" without this file naming any port or endpoint of its own.
+- `latest.run`, `update.run`, `update.restart`, and `update.verify` must each start with a bare executable name and carry simple arguments without spaces, and they are run with no shell, so nothing in this file is interpreted as shell syntax.
 - A `git` entry reports how many commits the local clone is behind its remote branch, and stays silent when the clone is current or ahead.
 - An omitted `branch` uses the remote's default branch, taken from the clone's own record of it and otherwise asked of the remote directly, so a `--single-branch` clone still resolves.
 
@@ -1549,8 +1556,10 @@ A group is what the notification and the one-command update act on, and grouping
 - It reports per tool what moved, what was already current, what it skipped, and what it refused, and one tool's failure never ends the run.
 - Only the named group is touched; a tool in another group or at the top level is never updated as a side effect.
 - A tool with no `update.run` is skipped by name with that reason, because guessing an update mechanism is how a version manager's copy gets clobbered into the `update not in effect` state this check exists to catch.
-- A tool whose `git.repo` resolves to this firstmate installation is refused: `/updatefirstmate` owns updating firstmate and has guards this command does not.
-- Exit status is 0 only when every tool was updated or already current.
+- A skip and a failure are different outcomes. A tool with no update mechanism is a deliberate choice of the registry, so it is counted and named as a skip and never makes the run exit non-zero; a tool whose update, restart, or verification was attempted and did not succeed is a failure.
+- A tool whose `git.repo` resolves to this firstmate installation is refused: `/updatefirstmate` owns updating firstmate and has guards this command does not. That is a misconfigured registry rather than a design choice, so it counts as a failure.
+- The summary line always says how many tools were skipped, so a group that is mostly detect-and-notify-only stays visible rather than passing silently.
+- Exit status is 0 when every tool was updated, already current, or skipped, and 1 when any tool failed or was refused.
 
 `bin/fm-tool-group.sh list` prints the groups, their tools, and which of them can be updated.
 
@@ -1563,7 +1572,8 @@ When a sweep finds a grouped tool behind, the check raises one Windows toast nam
 - Nothing is notified when the group is current, and the record is cleared, so a condition that clears and returns notifies again.
 - A check failure is reported but never notified: not knowing what a copy is cannot be presented as an update waiting to be installed.
 - `state/.tool-updates-notify` holds one line per outstanding group, and `disarm` removes it.
-- The toast is best effort: a Windows side that is absent or refusing never costs the report line.
+- Only a toast the Windows side reported as shown starts the 24-hour interval. A toast that could not be raised is retried on the next sweep rather than buying a day of silence nothing was heard for.
+- The report line is what stays best effort: a Windows side that is absent or refusing never costs it.
 
 **Triggers**
 
@@ -1574,6 +1584,7 @@ When a sweep finds a grouped tool behind, the check raises one Windows toast nam
 - An unknown trigger name is refused by name rather than ignored.
 - Nothing is ever attached to Windows logon.
 - The install writes its own `PATH` into the unit, because a systemd user service otherwise starts without the per-user package manager directories a watched tool may live in.
+- Both triggers run `bin/fm-tool-group.sh scan`, which is one sweep with the bounds that exist only for the watcher stood down: no cadence gate, a 120-second sweep budget, and a 10-second bound per probe. A trigger-fired sweep has no watcher parent to be killed by, and a sweep cut short reports a published-version source as unanswered instead of reporting the tool as behind, which is the silence this tooling exists to end.
 
 **Repeat reporting and inheritance**
 

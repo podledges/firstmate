@@ -26,7 +26,7 @@
 #
 #   1 name  2 command  3 version_args  4 announce_pattern  5 announce_args
 #   6 git.repo  7 git.remote  8 git.branch  9 group  10 update.run
-#   11 latest.run
+#   11 latest.run  12 update.restart  13 update.verify
 FIELD_SEP=$(printf '\037')
 
 # Set by fm_tool_registry_validate when it refuses, read by callers for the
@@ -90,6 +90,12 @@ fm_tool_registry_validate() {
       elif ($t | has("update")) and (($t.update.run | type) != "array" or ($t.update.run | length) == 0) then "tool \($t.name) update.run must be a non-empty array"
       elif ($t | has("update")) and (($t.update.run[0] | type) != "string" or ($t.update.run[0] | test("^[A-Za-z0-9._+-]+$") | not)) then "tool \($t.name) update.run must start with a bare executable name"
       elif ($t | has("update")) and ([$t.update.run[] | select((type != "string") or (test("^[A-Za-z0-9._=+/:@~-]+$") | not))] | length) > 0 then "tool \($t.name) update.run must be simple arguments without spaces"
+      elif ($t | has("update")) and ($t.update | has("restart")) and (($t.update.restart | type) != "array" or ($t.update.restart | length) == 0) then "tool \($t.name) update.restart must be a non-empty array"
+      elif ($t | has("update")) and ($t.update | has("restart")) and (($t.update.restart[0] | type) != "string" or ($t.update.restart[0] | test("^[A-Za-z0-9._+-]+$") | not)) then "tool \($t.name) update.restart must start with a bare executable name"
+      elif ($t | has("update")) and ($t.update | has("restart")) and ([$t.update.restart[] | select((type != "string") or (test("^[A-Za-z0-9._=+/:@~-]+$") | not))] | length) > 0 then "tool \($t.name) update.restart must be simple arguments without spaces"
+      elif ($t | has("update")) and ($t.update | has("verify")) and (($t.update.verify | type) != "array" or ($t.update.verify | length) == 0) then "tool \($t.name) update.verify must be a non-empty array"
+      elif ($t | has("update")) and ($t.update | has("verify")) and (($t.update.verify[0] | type) != "string" or ($t.update.verify[0] | test("^[A-Za-z0-9._+-]+$") | not)) then "tool \($t.name) update.verify must start with a bare executable name"
+      elif ($t | has("update")) and ($t.update | has("verify")) and ([$t.update.verify[] | select((type != "string") or (test("^[A-Za-z0-9._=+/:@~-]+$") | not))] | length) > 0 then "tool \($t.name) update.verify must be simple arguments without spaces"
       elif ($t | has("latest")) and (($t.latest | type) != "object") then "tool \($t.name) latest must be an object"
       elif ($t | has("latest")) and (($t.latest.run | type) != "array" or ($t.latest.run | length) == 0) then "tool \($t.name) latest.run must be a non-empty array"
       elif ($t | has("latest")) and (($t.latest.run[0] | type) != "string" or ($t.latest.run[0] | test("^[A-Za-z0-9._+-]+$") | not)) then "tool \($t.name) latest.run must start with a bare executable name"
@@ -127,7 +133,7 @@ fm_tool_registry_validate() {
                   or (.triggers["herdr-start"].socket | test("[[:cntrl:]]")))
              then ["trigger herdr-start socket must be an absolute path on one line"] else [] end)
       end;
-    def all_tools: ((.tools // [])[], (.groups // [])[]?.tools[]?);
+    def all_tools: ((.tools // [])[], ((.groups // [])[] | select(type == "object") | .tools[]?));
     def problems:
       if type != "object" then ["the top level must be an object"]
       elif (has("tools") | not) and (has("groups") | not) then ["tools must be an array"]
@@ -179,7 +185,9 @@ fm_tool_registry_records() {
         ($t.git.branch // ""),
         $group,
         (($t.update.run // []) | join(" ")),
-        (($t.latest.run // []) | join(" "))
+        (($t.latest.run // []) | join(" ")),
+        (($t.update.restart // []) | join(" ")),
+        (($t.update.verify // []) | join(" "))
       ] | join("\u001f");
     ((.tools // [])[] | record(.; "")),
     ((.groups // [])[] | .name as $g | .tools[] | record(.; $g))
