@@ -194,6 +194,40 @@ The recovery-episode contract below owns once-per-generation announcement.
 A handling successor does not re-announce.
 It enters its poll loop immediately and keeps scanning signals, stale panes, and checks.
 
+Those scans cover events the watcher observes itself, so the poll loop also observes its own home's queue (`own_wake_queue_tick` in `bin/fm-watch.sh`).
+A row another process appends - a captain inbox note, a sibling script - closes no cycle, and a handling successor never re-runs the recovery check that would have.
+Each cycle therefore reads the queue and the marker together under the queue lock, after the recovery owner above has had its refusal.
+
+What separates new work from work already on its way is one durable watermark, `state/.wake-queue.delivered`, holding the queue sequence the last delivered close covered - a downward re-anchor can lower it.
+A close means a wake reached its actor and that actor drains the whole queue, so every row queued at that moment is covered.
+A delivered close (`watcher_cleanup`, bounded by the same cleanup lock bound as the downtime marker) is the only writer of that watermark, so it advances only on a delivery that actually happened: the poll never marks a row covered ahead of the wake, and a wake whose write failed leaves the row for the next cycle.
+That premise holds universally in the away posture, where the branch claims every row including check rows.
+Attended, a check-kind row stays main-owned, so it can remain queued while the watermark has already advanced past it.
+Known gap, pinned by the suite rather than fixed here: this poll does not deliver that leftover row. The other actor's drain parks the recovery marker at `*:handling:<gen>` on presentation (`bin/fm-wake-drain.sh`) and the episode is retired only by an acknowledgement that empties the queue, so while the marker stays in handling the poll returns before it ever compares head to watermark, and the row waits for the next unrelated close.
+That wait is the pre-change one for that row rather than a new one; removing it would need an actor-aware watermark or a changed acknowledgement contract, both beyond this change's scope.
+A row appended afterwards is unaffected, because the append republishes a fresh pending episode.
+The poll closes whenever the head differs from that watermark, which is also what bounds re-closing without a timer: a close exits the process and leaves the watermark at the queue's head, so one row closes one cycle.
+An episode reading `*:handling:*` is silent because an arm confirmed a turn is working it, and a row the acknowledging actor owned is gone from the queue entirely - a per-actor acknowledgement removes only the rows that actor's eligible snapshot names, which is what leaves the other actor's lower row behind.
+The head is the highest queued sequence, so a row appended after a lingering lower one is never silenced behind it.
+That rests on an append never minting a sequence at or below a row already queued, which is why `fm_wake_append_locked` derives the next sequence from the queued head as well as from `state/.wake-queue.seq`: the counter's write is a truncate-then-write, and a kill in that window would otherwise restart sequences underneath the rows still queued, silencing as many appends as the old head was high.
+The derivation self-heals only while those rows are there to see; a counter lost when the queue is also empty restarts unseen, which costs nothing because no row is left for a low sequence to hide behind.
+A head below the watermark then has three causes: rows `fm_wake_queue_prune_task` removed by key; routinely, per-actor acknowledgement, since `bin/fm-wake-drain.sh` deletes only the rows the acking actor's eligible snapshot names and a lower row the other actor owns survives a close that already moved the watermark past it; and that unseen counter restart, whose first append lands below a watermark the last delivered close left at the old head.
+All three leave a head that merely differs from the watermark, so the same close re-anchors onto the lingering row and announces it a single time; after a prune that re-announces the covered rows it left behind once.
+The per-actor case is the exception noted above: the handling marker that acknowledgement leaves behind takes the earlier return, so the poll never reaches that comparison until something else retires the episode.
+An empty queue, a queue that exists but cannot be read, an unreadable marker, and a lock still held when the poll's own bounded acquire gives up are all silent; the last three add one bounded triage-log diagnostic per cause.
+Each diagnostic states its own consequence, because that is what an operator acts on: a lock this tick lost is read again by the next tick in the same process, while an unreadable queue or marker leaves delivery to the next arm's recovery path for as long as the fault persists.
+A watermark the close could not write never loses a row either, and whichever of the three causes left it unwritten - the close's own bounded acquire giving up, a queue that exists but cannot be read, or the write itself - adds a one-line-per-cause triage diagnostic under its own close-side tag.
+Each names what actually follows: a lock the close lost and a watermark it could not write both leave the next watcher generation to repeat the wake, but a queue it could not read does not, because while that fault persists the successor cannot read it either and takes its own queue-read return, so the row waits for the next arm's recovery path instead.
+The close carries its own tags rather than the poll's: it runs once per process from `watcher_cleanup`, so a shared tag could only let an earlier tick that hit the same fault swallow the close's report.
+A transient failure costs one re-delivered wake, while a persistent one - an unwritable or full state directory, or `state/.wake-queue.delivered` present as a directory or symlink, which the writer's guard rejects on every call - re-delivers the same wake once per watcher generation until the watermark becomes writable or the row is drained and acknowledged.
+A home with no queue file has nothing to record rather than a failure, so a delivered close there is silent.
+An unreadable queue is decided by the reader's exit status rather than by the zero rows it printed, so it degrades with its diagnostic instead of passing for a drained one.
+Bounding the poll's own two acquires is not a no-wedge guarantee for the whole cycle: two unbounded acquirers of the same queue lock run earlier in the same cycle - `procevent_surface_queued` whenever rows are queued, and, for a watcher that is not a handling successor, `resurface_after_downtime`'s arm check on every cycle whatever the queue holds.
+The queue-lock bound therefore binds only for a handling successor whose queue was empty when `procevent_surface_queued` ran: that shape acquires neither lock before the tick, because the procevent scan returns on an empty queue and `resurface_after_downtime` returns for a handling successor.
+The marker-lock bound protects that same shape, which is the one this poll targets.
+The queue is durable and append-only, so a tick that gave up neither loses nor acknowledges its row: the next tick reads it again.
+Nothing here writes the queue, mints an episode, or changes the acknowledgement contract.
+
 ### Manual recovery and other harnesses
 
 - The model no longer re-arms after ordinary wakes.
@@ -464,6 +498,21 @@ They also prove that a legacy or handoff-phase watcher marker from an absent rep
 
 - The once-per-generation announcement bound with the real Pi extension against a refused handling handshake.
 - A handling successor that must surface a real crew event instead of going blind.
+
+`tests/fm-watch-own-queue.test.sh` covers the poll of the watcher's own queue:
+
+- A row appended while the watcher is parked and idle closes the cycle on its own cadence.
+- A row appended during a handling turn closes the cycle too, because it is new work rather than the work being handled.
+- An empty queue, an acknowledged row, and a row whose wake is already in flight each stay silent across several complete poll cycles.
+- A row the watcher enqueued for its own close is never re-delivered by the successor, which is what keeps an ordinary signal wake and a supervision host pass-through from waking twice.
+- An unreadable recovery marker leaves the cycle polling with one bounded diagnostic rather than a repeated one.
+- A queue that exists but cannot be read degrades the same way instead of passing for a drained one, which is what a reader deciding emptiness from its output rather than its exit status would get wrong.
+- The queue lock and the recovery marker lock, each held by a live foreign process, each leave the cycle polling for one diagnostic and resume delivering once released; the skipped tick touches neither the row nor the watermark.
+- A wake whose delivery write failed leaves its row uncovered, so a later cycle with a writable wake surface still delivers it; the watermark advances only on a delivery that happened.
+- A watermark that can never be written still delivers its row, and names the cause once per watcher generation rather than repeating the wake in silence.
+- A delivered close on a home that has no wake queue at all names no cause, because it had nothing to record rather than something it failed to record.
+- The delivered close's own diagnostic is never swallowed by a tick that already hit the same fault earlier in the same process, and it carries the consequence of a close that could not record a wake it did deliver rather than the tick's skip-and-retry one. That is what the separate close-side cause tags exist for: the close runs once per process, so a tag shared with the tick could only lose the line.
+- The known per-actor leftover gap, pinned as it actually behaves: after a real drain presentation parks the marker in handling and only the higher row is consumed, the lower main-owned row is NOT delivered, while a row appended afterwards still is. The case exists so the gap cannot be closed or forgotten silently; when the remedy is authorized its assertion inverts to assert delivery.
 
 `tests/fm-watch-triage.test.sh` proves TERM stops a watcher blocked inside a poll's pane capture and still releases its lock and records an acknowledgeable stop.
 It also exercises a single TERM with a live foreign downtime-marker lock holder, retained stale singleton and subsequent arm-style recovery, including decimal `08` and zero `00` cleanup bounds.

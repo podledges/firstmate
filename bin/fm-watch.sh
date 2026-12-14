@@ -2639,6 +2639,254 @@ pr_poll_publish_release() {
   PR_POLL_PUBLISH_LOCK=
 }
 
+# Own-queue delivery poll: the service this watcher already performs for a
+# CHILD secondmate's queue (secondmate_wake_stall_tick), performed for its own.
+# It is defined here, above the EXIT trap below, because watcher_cleanup calls
+# own_queue_mark_delivered_close and the start-up paths between the two can
+# already deliver a wake and exit into that trap.
+#
+# A durable row appended by any process other than this watcher - a captain
+# inbox note, a sibling script - never closes this cycle. resurface_after_downtime
+# is the only thing that would have, and it returns immediately for a handling
+# successor, the shape bin/fm-watch-arm.sh launches and the captain's machine
+# runs. So such a row surfaced only when some unrelated fleet event happened to
+# close the watcher, which on a quiet machine is an unbounded wait (a captain
+# decision sat 1h45m on 2026-12-10, where an earlier measurement of the same
+# mechanism took 68s).
+#
+# What makes a queued row NEW work is that no close has carried it yet, so this
+# poll keeps one durable watermark of the queue sequence the LAST delivered
+# close covered - a downward re-anchor can lower it - and closes whenever the
+# head differs from it:
+#
+# - A close means a wake reached its actor, and the wake contract has that actor
+#   drain the whole queue, so every row queued at that moment is covered. A
+#   delivered close in watcher_cleanup is the ONLY writer of the watermark, so
+#   it advances only on a delivery that actually happened: wake() records that
+#   delivery (FM_WATCH_DELIVERED_REASON) only once its write succeeded, and a
+#   wake whose write failed must leave the row uncovered for the next cycle to
+#   find. That is what keeps an ordinary wake - or a supervision host's own
+#   pass-through - from being re-delivered by the next cycle. That
+#   premise holds universally away, where the branch claims every row including
+#   check rows; attended, a check row stays main-owned and can remain queued
+#   while the watermark has moved past it. KNOWN GAP, pinned by the suite and
+#   not closed here: this poll does not deliver that leftover row. The other
+#   actor's drain parks the marker at *:handling:<gen> on presentation
+#   (bin/fm-wake-drain.sh) and retires the episode only on an acknowledgement
+#   that empties the queue, so the handling case below returns before the head
+#   is ever compared to the watermark and the row waits for the next unrelated
+#   close. That wait is the pre-change one for that row, not a new one, and
+#   removing it needs an actor-aware watermark or a changed ack contract,
+#   neither of which this change has. A row APPENDED afterwards is unaffected,
+#   because the append republishes a fresh pending episode.
+# - It is also what bounds re-closing without a timer: a close exits the process
+#   and leaves the watermark at the queue's head, so one row closes one cycle. A
+#   row already covered, or whose episode is in a handling turn, is silent, and
+#   a row the acking actor owned is gone from the queue entirely - a per-actor
+#   ack removes only the rows that actor's eligible snapshot names.
+# - The queue and the marker are read together under the queue lock, in the
+#   queue-then-marker order fm-wake-lib.sh's own arm check uses, so an append is
+#   observed whole. An empty queue is silent, so nothing here closes on a timer
+#   or with nothing to report.
+# - The head is the HIGHEST queued sequence, so a row appended after a lingering
+#   lower one is never silenced behind it. That rests on an append never minting
+#   a sequence at or below a queued row: fm_wake_append_locked
+#   (bin/fm-wake-lib.sh) takes the queued head into account for exactly that
+#   reason, so a sequence counter lost while rows are queued cannot restart
+#   underneath them. A counter lost while the queue is also empty does restart,
+#   unseen and harmlessly, because no row is left for a low sequence to hide
+#   behind. A head BELOW the watermark then has three causes:
+#   fm_wake_queue_prune_task (bin/fm-wake-lib.sh) deleting a task's rows by key;
+#   routinely, per-actor acknowledgement - bin/fm-wake-drain.sh deletes
+#   only the rows the acking actor's eligible snapshot names, so a lower row the
+#   other actor owns survives a close that already moved the watermark past it;
+#   and that unseen counter restart, whose first append lands below a watermark
+#   the last delivered close left at the old head. Each of the three
+#   leaves a head that merely differs from the watermark, so the wake below
+#   announces the lingering row a single time and the close that follows it
+#   re-anchors onto it - except after a per-actor ack, where the handling marker
+#   that ack leaves behind takes the earlier return and the row keeps waiting.
+#
+# The queue itself is never written, reordered, or consumed, and nothing here
+# touches the recovery episode or the acknowledgement contract.
+#
+# This watcher runs unattended for hours, so every failure degrades to the
+# pre-poll behaviour with one diagnostic rather than ending the cycle: a queue
+# that exists but cannot be read, an unreadable marker, or either lock this
+# poll takes still being held when its bounded acquire gives up. The queue is
+# durable and append-only, so a skipped tick neither loses nor acknowledges its
+# row; a lock this tick lost is simply read again by the next one in the same
+# process, while an unreadable queue or marker leaves delivery to the next
+# arm's recovery path for as long as that fault persists. A watermark the close
+# could not write never loses a row either, and whichever of the three causes
+# left it unwritten - the close's own bounded acquire, an unreadable queue, or
+# the write - is named under its own close-side tag, so no earlier tick can
+# swallow it: a transient failure costs one re-delivered wake, while a
+# persistent one re-delivers once per watcher generation until the mark becomes
+# writable or the row is drained and acknowledged.
+OWN_QUEUE_DELIVERED_MARK="$STATE/.wake-queue.delivered"
+
+# Seconds this poll's own two acquires - the queue lock, and the recovery
+# marker lock underneath it - wait before giving up and skipping the tick.
+# Two: a stuck lock then costs a fraction of the default 15s poll interval and
+# stays far below the watcher's stall bound, and waiting longer buys nothing
+# because the untouched row is simply read again by the next tick. The
+# mutation-critical acquires keep the unbounded wait; a read-only caller that
+# must report rather than block refuses instead, as this poll and the watcher's
+# own EXIT cleanup do.
+#
+# This bounds the poll's own two acquires, not the whole cycle. Two unbounded
+# acquirers of the same queue lock run earlier in the same cycle:
+# procevent_surface_queued, whenever rows are queued, and - for a watcher that
+# is NOT a handling successor - resurface_after_downtime's arm check, on every
+# cycle and whatever the queue holds. The queue-lock bound therefore binds only
+# for a handling successor whose queue was empty when procevent_surface_queued
+# ran: that shape acquires neither lock before the tick, because the procevent
+# scan returns on an empty queue and resurface_after_downtime returns for a
+# handling successor. The marker-lock bound protects that same shape, which is
+# the one this poll targets.
+OWN_QUEUE_LOCK_BOUND=2
+
+# One triage line per distinct cause per watcher process. A cause that recurs
+# every second would otherwise fill the log with the same sentence, while
+# latching on the first cause alone would hide a different one that followed it.
+#
+# The caller supplies the consequence because it differs by site and an operator
+# acts on the consequence, not the cause: a tick that lost a race to a lock
+# reads the row again next second, while a close that could not record a wake it
+# already delivered costs a duplicate in the next watcher generation. The close
+# also carries its own tags rather than the tick's, because it runs once per
+# process from watcher_cleanup - a shared tag could only ever let an earlier
+# tick swallow the close's report, never save a line.
+OWN_QUEUE_DIAGNOSED=
+own_queue_diagnose() {  # <cause-tag> <what-and-consequence>
+  case " $OWN_QUEUE_DIAGNOSED " in *" $1 "*) return 0 ;; esac
+  OWN_QUEUE_DIAGNOSED="$OWN_QUEUE_DIAGNOSED $1"
+  triage_log "own-queue: $2"
+}
+
+# Highest structurally valid sequence in this home's queue, or 0 when none.
+# Caller holds FM_WAKE_QUEUE_LOCK. A queue that exists but cannot be read is
+# not a drained one, so the read is decided by awk's exit status rather than by
+# what it printed, the same way fm_wake_actor_pending_count decides a count:
+# non-zero means unknown, and the caller degrades instead of reading 0 rows.
+own_queue_head_seq_locked() {
+  awk -F '\t' '
+    NF >= 5 && $2 ~ /^[0-9]+$/ && $2 + 0 > head { head = $2 + 0 }
+    END { print head + 0 }
+  ' "$FM_WAKE_QUEUE" 2>/dev/null
+}
+
+own_queue_delivered_seq() {
+  local value
+  value=$(cat "$OWN_QUEUE_DELIVERED_MARK" 2>/dev/null || true)
+  case "$value" in
+    ''|*[!0-9]*) printf '0\n' ;;
+    *) printf '%s\n' "$((10#$value))" ;;
+  esac
+}
+
+own_queue_mark_delivered() {  # <seq>
+  local seq=$1 tmp
+  case "$seq" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$seq" -gt 0 ] || return 0
+  if [ -e "$OWN_QUEUE_DELIVERED_MARK" ] || [ -L "$OWN_QUEUE_DELIVERED_MARK" ]; then
+    [ -f "$OWN_QUEUE_DELIVERED_MARK" ] && [ ! -L "$OWN_QUEUE_DELIVERED_MARK" ] || return 1
+  fi
+  tmp=$(mktemp "$OWN_QUEUE_DELIVERED_MARK.tmp.XXXXXX") || return 1
+  if ! printf '%s\n' "$seq" > "$tmp" || ! chmod 0600 "$tmp" \
+    || ! mv -f -- "$tmp" "$OWN_QUEUE_DELIVERED_MARK"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+# Record the queue head as covered by a close this watcher already delivered.
+# Best effort, and bounded by the same CLEANUP_LOCK_BOUND the downtime marker
+# uses, for the same reason: this runs inside the EXIT trap of a watcher that
+# may have been TERM'd, so a live foreign lock holder must never strand it
+# there. A close is never failed over its own bookkeeping either, and a missed
+# write never loses a row. A transient miss costs one re-delivered wake on the
+# next cycle. A persistent one - $STATE unwritable or full, or the mark present
+# as a directory or symlink, which own_queue_mark_delivered's guard rejects on
+# every call - returns the same wake once per watcher generation until the mark
+# becomes writable or the row is drained and acknowledged.
+#
+# Three distinct things leave the watermark unwritten here - the bounded
+# acquire giving up, a queue that exists but cannot be read, and the write
+# itself failing - and each is named once per watcher process under its own
+# close-side tag. The tags are the close's own rather than the tick's because
+# this runs once per process: sharing them could only let an earlier tick that
+# hit the same fault swallow this report, which is the silent per-generation
+# repeat the diagnostic exists to prevent. A home with no queue file has
+# nothing to record rather than a failure, so it is silent - the same reason
+# the poll reads emptiness from the file and a failed read from the reader's
+# exit status, never from the zero rows a failed read printed.
+own_queue_mark_delivered_close() {
+  local head
+  if ! fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" "$CLEANUP_LOCK_BOUND"; then
+    own_queue_diagnose close-queue-lock "the delivered wake could not be recorded because the durable queue lock could not be acquired at close; the next watcher generation repeats it" || true
+    return 0
+  fi
+  if [ ! -s "$FM_WAKE_QUEUE" ]; then
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    return 0
+  fi
+  if ! head=$(own_queue_head_seq_locked); then
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    own_queue_diagnose close-queue-read "the delivered wake could not be recorded because the durable queue could not be read at close; while that fault persists the successor cannot read it either, so the row waits for the next arm's recovery path rather than being repeated" || true
+    return 0
+  fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  if ! own_queue_mark_delivered "$head"; then
+    own_queue_diagnose close-mark-write "the delivered wake could not be recorded because the delivered-sequence record could not be written; the next watcher generation repeats it" || true
+  fi
+}
+
+own_wake_queue_tick() {
+  local head=0 marker_read=0 token='' delivered
+  if ! fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" "$OWN_QUEUE_LOCK_BOUND"; then
+    own_queue_diagnose queue-lock "this tick skipped because the durable queue lock could not be acquired; the next tick reads the row again"
+    return 0
+  fi
+  if [ -s "$FM_WAKE_QUEUE" ]; then
+    if ! head=$(own_queue_head_seq_locked); then
+      fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+      own_queue_diagnose queue-read "this tick skipped because the durable queue could not be read; delivery waits for the next arm's recovery path while that fault persists"
+      return 0
+    fi
+    if fm_recovery_marker_snapshot "$WATCHER_DOWNTIME_MARKER" "$OWN_QUEUE_LOCK_BOUND"; then
+      marker_read=1
+      token=$FM_RECOVERY_MARKER_TOKEN
+    fi
+  fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  [ "$head" -gt 0 ] || return 0
+  if [ "$marker_read" -eq 0 ]; then
+    own_queue_diagnose marker-lock "this tick skipped because the recovery marker lock could not be acquired; the next tick reads the row again"
+    return 0
+  fi
+  case "$token" in
+    *:handling:*)
+      # An arm confirmed a handling turn for this episode, so its wake is being
+      # worked right now; a row this turn has not seen opens its own episode.
+      return 0
+      ;;
+    '')
+      # Absent is the ordinary state of a home that never had an episode; a
+      # marker that exists but reads as nothing - truncated, a stray directory -
+      # is one the next arm quarantines, so say so once and leave it to that arm.
+      if [ -e "$WATCHER_DOWNTIME_MARKER" ] || [ -L "$WATCHER_DOWNTIME_MARKER" ]; then
+        own_queue_diagnose marker-read "the recovery marker could not be read; this poll stays silent and leaves delivery to the next arm's recovery path"
+        return 0
+      fi
+      ;;
+  esac
+  delivered=$(own_queue_delivered_seq)
+  [ "$head" -ne "$delivered" ] || return 0
+  wake "check: queued wake pending delivery"
+}
+
 watcher_cleanup() {
   local cleanup_status=0 owns_lock=0 transition=release-lock
   pr_poll_publish_release || cleanup_status=1
@@ -2654,6 +2902,9 @@ watcher_cleanup() {
   fm_check_output_cleanup
   fm_capture_output_cleanup
   fm_custom_check_snapshot_cleanup
+  # A delivered close hands its actor the whole queue to drain, so record the
+  # queue head as covered and keep own_wake_queue_tick from re-delivering it.
+  [ -z "${FM_WATCH_DELIVERED_REASON:-}" ] || own_queue_mark_delivered_close
   if [ "$owns_lock" -eq 1 ] \
     && ! fm_recovery_transition "$WATCHER_DOWNTIME_MARKER" "$transition" "$WATCH_LOCK" \
       downtime "$CLEANUP_LOCK_BOUND"; then
@@ -2842,6 +3093,13 @@ while :; do
   # A process-event result carries richer adapter-owned wake context than the
   # generic recovery reason, so give that owner first refusal.
   resurface_after_downtime
+
+  # Deliver durable work this home's recovery owner above did not close for.
+  # It runs after that owner, never before it, so every cycle an existing path
+  # already closes keeps its own richer reason and this poll only covers the
+  # gap - above all the handling successor, which resurface_after_downtime
+  # returns from without ever re-reading its own queue.
+  own_wake_queue_tick
 
   # The existing poll loop also owns the bounded inactive-outcome cadence.
   # This is mechanical and silent unless a durable terminal-outcome obligation

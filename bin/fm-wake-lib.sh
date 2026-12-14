@@ -843,11 +843,19 @@ _fm_recovery_marker_begin_handling() {
   fm_lock_release "$lock"
 }
 
-fm_recovery_marker_snapshot() {
-  local marker=$1 lock
+# An optional <max-seconds> bounds the marker-lock acquire for a read-only
+# caller that must refuse rather than block - the watcher's own-queue poll,
+# which runs unattended for hours and re-reads the marker every cycle anyway.
+# Omitting it keeps the unbounded wait every mutation-critical caller relies on.
+fm_recovery_marker_snapshot() {  # <marker> [max-seconds]
+  local marker=$1 bound=${2:-} lock
   FM_RECOVERY_MARKER_TOKEN=
   lock="${marker}.lock"
-  fm_lock_acquire_wait "$lock" || return 1
+  if [ -n "$bound" ]; then
+    fm_lock_acquire_wait_max "$lock" "$bound" || return 1
+  else
+    fm_lock_acquire_wait "$lock" || return 1
+  fi
   fm_recovery_marker_read "$marker" || true
   fm_lock_release "$lock"
 }
@@ -2340,7 +2348,7 @@ fm_wake_append() {
 # their own write, then release.
 fm_wake_append_locked() {
   local kind=$1 key=$2 payload=$3 clean_key clean_payload epoch seq seq_file status
-  local recovery_marker bound=
+  local recovery_marker bound='' queued_head
   if [ -n "${FM_WAKE_DEADLINE:-}" ]; then
     case "$FM_WAKE_DEADLINE" in *[!0-9]*) return 2 ;; esac
     bound=$((FM_WAKE_DEADLINE - SECONDS))
@@ -2364,6 +2372,23 @@ fm_wake_append_locked() {
     case "$seq" in
       ''|*[!0-9]*) seq=0 ;;
     esac
+    # The counter alone is not enough to keep sequences monotonic. Its write is
+    # a truncate-then-write, so a kill in that window leaves it empty while the
+    # queue keeps its rows, and a restart from 0 would then mint sequences at
+    # or below the rows already queued - sequences every reader treats as a
+    # frontier. Taking the queued head into account restores monotonicity for
+    # exactly as long as those rows are there to see; a counter lost while the
+    # queue is also empty restarts unseen, which costs nothing because there is
+    # no row left for a low sequence to hide behind. Read under the queue lock
+    # this function's caller already holds.
+    queued_head=$(awk -F '\t' '
+      NF >= 5 && $2 ~ /^[0-9]+$/ && $2 + 0 > head { head = $2 + 0 }
+      END { print head + 0 }
+    ' "$FM_WAKE_QUEUE" 2>/dev/null || true)
+    case "$queued_head" in
+      ''|*[!0-9]*) queued_head=0 ;;
+    esac
+    [ "$queued_head" -le "$seq" ] || seq=$queued_head
     seq=$((seq + 1))
     printf '%s\n' "$seq" > "$seq_file" || status=$?
   fi

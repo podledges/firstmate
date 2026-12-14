@@ -92,7 +92,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-gate-refuse-lib.sh`  | Shared gate-context lifecycle boundary for real and lab homes                      |
 | `fm-watch-arm.sh`        | Verified home-scoped watcher arm wrapper with loud cycle endings and bounded lifecycle ledger |
 | `fm-watch-checkpoint.sh` | Run one bounded foreground watcher checkpoint for Codex-style supervision            |
-| `fm-watch.sh`            | Singleton-safe watcher: absorb benign wakes, detect stalled local-secondmate wake queues, and exit on actionable ones |
+| `fm-watch.sh`            | Singleton-safe watcher: absorb benign wakes, surface this home's own queued wakes, detect stalled local-secondmate wake queues, and exit on actionable ones |
 | `fm-lavish-review-wait.sh` | Prove a healthy Lavish review wait before suppressing routine stale alerts |
 | `fm-bot-trust.sh` | Execute an explicit randomized probability decision |
 | `fm-bot-trust-filter.sh` | Recognize explicit natural-language randomized probability choices |
