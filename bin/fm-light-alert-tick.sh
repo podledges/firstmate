@@ -475,8 +475,8 @@ condition_reason() {  # <name> <event>
 # minute ago is not re-read until the interval has passed. The one exception is
 # fleet_idle's progress clock, which is refreshed off-due so it does not go
 # stale between fires. Every fleet_idle scan, due or not, runs at most once per
-# IDLE_SCAN_FLOOR_SECS. Not due and not
-# holding are both silent, which is what makes the signal stop on its own.
+# IDLE_SCAN_FLOOR_SECS. Not due and not holding are both silent, which is what
+# makes the signal stop on its own.
 run_condition() {  # <name>
   local name=$1 event interval now last reason scanned
   if ! cfg_on "${name}_enabled"; then
