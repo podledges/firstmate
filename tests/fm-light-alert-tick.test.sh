@@ -81,13 +81,19 @@ add_task() {  # <id> <pane-cmd> [frozen-secs] [harness] [kind]
     "project=$W/wt" "harness=$harness" "kind=$kind" "mode=no-mistakes" \
     "backend=tmux" > "$W/state/$id.meta"
   printf 'h\n' > "$W/state/.hash-lat_fm-$id"
-  touch -d "-${frozen} seconds" "$W/state/.hash-lat_fm-$id"
+  fm_touch_epoch "$(( $(date +%s) - frozen ))" "$W/state/.hash-lat_fm-$id"
 }
 
 tick() {
   rm -f "$W/state/.light-alert-tick"
   FM_HOME="$W" FM_STATE_OVERRIDE="$W/state" FM_CONFIG_OVERRIDE="$W/config" \
     FM_DATA_OVERRIDE="$W/data" "$TICK" tick >/dev/null 2>&1
+}
+
+conf_set() {  # <key> <value>: replace or add one line of the conditions file
+  local f="$W/config/light-alert-conditions"
+  { grep -v "^$1=" "$f" || true; printf '%s=%s\n' "$1" "$2"; } > "$f.new"
+  mv "$f.new" "$f"
 }
 
 pulses() { wc -l < "$W/pulses" | tr -d ' '; }
@@ -157,7 +163,7 @@ test_three_stuck_workers_are_one_pulse() {
 
 test_interval_is_honoured_and_stops_when_clear() {
   new_world cadence
-  sed -i 's/^pane_blocked_interval_secs=.*/pane_blocked_interval_secs=4/' "$W/config/light-alert-conditions"
+  conf_set pane_blocked_interval_secs 4
   add_task s1 "$DIALOG_PANE"
   tick
   assert_equals 1 "$(pulses)" "first cycle fires"
@@ -190,11 +196,11 @@ test_cadence_survives_a_restart() {
 
 test_event_name_and_enabled_are_configuration() {
   new_world config
-  sed -i 's/^pane_blocked_enabled=.*/pane_blocked_enabled=0/' "$W/config/light-alert-conditions"
+  conf_set pane_blocked_enabled 0
   add_task s1 "$DIALOG_PANE"
   tick
   assert_equals 0 "$(pulses)" "disabled means nothing fires"
-  sed -i 's/^pane_blocked_enabled=.*/pane_blocked_enabled=1/' "$W/config/light-alert-conditions"
+  conf_set pane_blocked_enabled 1
   printf 'pane_blocked_event=dojo-red-alert\n' >> "$W/config/light-alert-conditions"
   tick
   assert_contains "$(cat "$W/pulses")" "dojo-red-alert: 1" "the event name is whatever the config says"
@@ -260,7 +266,8 @@ idle_world() {  # <name>
   printf '## In flight\n- [ ] w1 - one (repo: x) (kind: ship)\n- [ ] w2 - two (repo: x) (kind: ship)\n\n## Queued\n- [ ] q1 - queued (repo: x)\n' > "$W/data/backlog.md"
 }
 
-age_progress() { touch -d "-${1} seconds" "$W/state/.light-alert-progress" 2>/dev/null; printf '%s\n' "$(( $(date +%s) - $1 ))" > "$W/state/.light-alert-progress"; }
+age_progress() { printf '%s\n' "$(( $(date +%s) - $1 ))" > "$W/state/.light-alert-progress"; }
+age_scan() { [ ! -e "$W/state/.light-alert-idle-scan" ] || fm_touch_epoch "$(( $(date +%s) - ${1:-600} ))" "$W/state/.light-alert-idle-scan"; }
 
 test_idle_first_tick_only_starts_the_clock() {
   idle_world idleclock
@@ -376,6 +383,7 @@ test_idle_progress_between_fires_resets_the_clock() {
   tick
   age_progress 120
   printf '%s\n' "$(( $(date +%s) - 10 ))" > "$W/state/.light-alert-last-fleet-idle"
+  age_scan
   tick
   echo 'state: done · source: status-log · PR open' > "$W/crew/w2"
   printf '%s\n' "$(( $(date +%s) - 700 ))" > "$W/state/.light-alert-last-fleet-idle"
@@ -406,12 +414,40 @@ test_idle_clock_restarts_after_being_disabled() {
   echo 'state: blocked · source: status-log · stuck' > "$W/crew/w1"
   tick
   age_progress 5000
-  sed -i 's/fleet_idle_enabled=1/fleet_idle_enabled=0/' "$W/config/light-alert-conditions"
+  conf_set fleet_idle_enabled 0
   tick
-  sed -i 's/fleet_idle_enabled=0/fleet_idle_enabled=1/' "$W/config/light-alert-conditions"
+  conf_set fleet_idle_enabled 1
   tick
   assert_equals 0 "$(pulses)" "re-enabling does not fire on a clock that stood still while disabled"
   pass "light-alert-tick: re-enabling fleet-idle restarts its clock"
+}
+
+test_idle_wedged_busy_pane_is_stalled() {
+  idle_world idlewedged
+  add_task w1 "$EMPTY_PANE" 5000
+  echo 'state: working · source: pane · harness busy (pi-ext)' > "$W/crew/w1"
+  tick
+  age_progress 120
+  tick
+  assert_equals 1 "$(pulses)" "a sole in-flight worker that reads busy over a pane frozen past the window is the idle case"
+  assert_contains "$(cat "$W/pulses")" "w1" "naming the wedged worker"
+  pass "light-alert-tick: a busy worker with a pane frozen past the window is stalled"
+}
+
+test_idle_off_due_scan_is_rate_limited() {
+  idle_world idlerate
+  add_task w1 "$EMPTY_PANE" 5000
+  echo 'state: blocked · source: status-log · stuck' > "$W/crew/w1"
+  tick
+  printf '%s\n' "$(( $(date +%s) - 10 ))" > "$W/state/.light-alert-last-fleet-idle"
+  age_scan
+  rm -f "$W/state/.light-alert-progress"
+  tick
+  assert_present "$W/state/.light-alert-progress" "an off-due tick past the scan floor reads the fleet"
+  rm -f "$W/state/.light-alert-progress"
+  tick
+  assert_absent "$W/state/.light-alert-progress" "the next off-due tick inside the floor does not read crew state again"
+  pass "light-alert-tick: the off-due fleet scan runs at most once per floor"
 }
 
 test_dialog_pane_fires_and_names_the_worker
@@ -438,3 +474,5 @@ test_idle_paused_and_done_are_not_stalled
 test_idle_progress_between_fires_resets_the_clock
 test_idle_clock_does_not_go_stale_while_nothing_is_stalled
 test_idle_clock_restarts_after_being_disabled
+test_idle_wedged_busy_pane_is_stalled
+test_idle_off_due_scan_is_rate_limited

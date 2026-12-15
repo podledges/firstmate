@@ -59,10 +59,11 @@
 #     (bin/fm-crew-state.sh, the authoritative read) is `working` AND either its
 #     source is a no-mistakes run-step or its pane has changed within
 #     window_secs. Pane-only busy with a frozen pane is not progress, because a
-#     wedged harness reports busy while doing nothing.
+#     wedged harness reports busy while doing nothing; it counts as STALLED.
 #     The fleet is idle when no worker has progressed for window_secs AND at
 #     least one IN-FLIGHT backlog item that has a dispatched worker is STALLED:
-#     its crew state is blocked, failed, or unknown (pre-empted, out of quota,
+#     its crew state is blocked, failed, or unknown, or it reads busy from the pane
+#     alone with a pane unchanged for window_secs (pre-empted, out of quota,
 #     dead endpoint, wedged). Excluded on purpose, none of them being a stopped
 #     worker: parked (a recorded decision for the captain - queued work, the
 #     same line pane_blocked draws; count_decisions=1 includes them), paused (a
@@ -129,6 +130,8 @@ CREW_STATE_BIN="${FM_LIGHT_ALERT_CREW_STATE:-$SCRIPT_DIR/fm-crew-state.sh}"
 TICK_LOCK="$STATE/.light-alert-tick.lock"
 TICK_MARK="$STATE/.light-alert-tick"
 PROGRESS_MARK="$STATE/.light-alert-progress"
+IDLE_SCAN_MARK="$STATE/.light-alert-idle-scan"
+IDLE_SCAN_FLOOR_SECS=300
 TICK_FLOOR_SECS=30
 
 # The registered conditions. Adding one is: add its name here, define
@@ -389,7 +392,7 @@ progress_seen() {  # <now>
 }
 
 cond_fleet_idle() {
-  local i id window now since moved line verdict src matched_ids='' stalled=0
+  local i id window now since moved frozen line verdict src matched_ids='' stalled=0
   local count_decisions=0 inflight
   window=$(cfg_uint fleet_idle_window_secs 900)
   cfg_on fleet_idle_count_decisions && count_decisions=1
@@ -408,14 +411,21 @@ cond_fleet_idle() {
     src=${line#*source: }
     src=${src%% *}
     moved=0
-    since=$(pane_frozen_secs "$i") && [ "$since" -lt "$window" ] && moved=1
+    frozen=0
+    if since=$(pane_frozen_secs "$i"); then
+      if [ "$since" -lt "$window" ]; then moved=1; else frozen=1; fi
+    fi
     case "$verdict" in
       working)
         # A pipeline step is progress on its own evidence. A merely busy pane
-        # counts only while it is also moving: a wedged harness reports busy.
+        # counts only while it is also moving: a wedged harness reports busy,
+        # and one whose pane has not changed for the window is stalled.
         if [ "$src" = run-step ] || [ "$moved" = 1 ]; then
           progress_seen "$now"
           return 1
+        fi
+        if [ "$src" = pane ] && [ "$frozen" = 1 ]; then
+          case "$inflight" in *" $id "*) stalled=$((stalled + 1)); matched_ids="${matched_ids:+$matched_ids, }$id" ;; esac
         fi
         ;;
       blocked|failed|unknown)
@@ -465,9 +475,9 @@ condition_reason() {  # <name> <event>
 # stale between fires. Not due and not
 # holding are both silent, which is what makes the signal stop on its own.
 run_condition() {  # <name>
-  local name=$1 event interval now last reason
+  local name=$1 event interval now last reason scanned
   if ! cfg_on "${name}_enabled"; then
-    [ "$name" != fleet_idle ] || rm -f "$PROGRESS_MARK"
+    [ "$name" != fleet_idle ] || rm -f "$PROGRESS_MARK" "$IDLE_SCAN_MARK"
     return 0
   fi
   event=$(cfg_get "${name}_event")
@@ -477,9 +487,16 @@ run_condition() {  # <name>
   now=$(now_epoch)
   last=$(last_fired "$event")
   if [ "$now" -lt $(( last + interval )) ]; then
-    [ "$name" != fleet_idle ] || cond_fleet_idle || true
+    if [ "$name" = fleet_idle ]; then
+      scanned=$(file_mtime "$IDLE_SCAN_MARK") || scanned=0
+      if [ $(( now - scanned )) -ge "$IDLE_SCAN_FLOOR_SECS" ]; then
+        : > "$IDLE_SCAN_MARK" 2>/dev/null || true
+        cond_fleet_idle || true
+      fi
+    fi
     return 0
   fi
+  [ "$name" != fleet_idle ] || : > "$IDLE_SCAN_MARK" 2>/dev/null || true
   "cond_$name" || return 0
   reason=$(condition_reason "$name" "$event")
   # Stamp before pulsing: a pulse takes tens of seconds, and a failed one must

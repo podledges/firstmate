@@ -91,6 +91,12 @@ write_lamp() {
       attributes: { brightness: $b, color_mode: "hs", hs_color: [$h, $s] } }' > "$f"
 }
 
+conf_set() {  # <key> <value>: replace or add one line of the lamp config
+  local f="$W/config/light-alert"
+  { grep -v "^$1=" "$f" || true; printf '%s=%s\n' "$1" "$2"; } > "$f.new"
+  mv "$f.new" "$f"
+}
+
 new_world() {  # <name>
   W="$TMP_ROOT/$1"
   FAKE="$W/ha"
@@ -202,7 +208,7 @@ test_unreachable_home_assistant_is_quiet() {
 
 test_disabled_and_missing_config_are_quiet() {
   new_world disabled
-  sed -i 's/^enabled=1/enabled=0/' "$W/config/light-alert"
+  conf_set enabled 0
   run_pulse "disabled"
   expect_code 1 "$RC" "disabled is a quiet failure"
   [ ! -s "$FAKE/calls.log" ] || fail "a disabled pulse must not call Home Assistant at all"
@@ -232,7 +238,8 @@ test_token_is_never_logged() {
 
 test_command_budget_caps_the_pulse() {
   new_world budget
-  sed -i 's/^duration_secs=.*/duration_secs=4/; s/^pulse_interval_secs=.*/pulse_interval_secs=0.05/' "$W/config/light-alert"
+  conf_set duration_secs 4
+  conf_set pulse_interval_secs 0.05
   printf 'max_commands=6\n' >> "$W/config/light-alert"
   run_pulse "budget"
   expect_code 0 "$RC" "a budgeted pulse still restores"
@@ -244,7 +251,8 @@ test_command_budget_caps_the_pulse() {
 
 test_interrupt_still_sends_a_restore() {
   new_world interrupt
-  sed -i 's/^duration_secs=.*/duration_secs=20/; s/^pulse_interval_secs=.*/pulse_interval_secs=0.3/' "$W/config/light-alert"
+  conf_set duration_secs 20
+  conf_set pulse_interval_secs 0.3
   FM_HOME="$W" FM_STATE_OVERRIDE="$W/state" FM_CONFIG_OVERRIDE="$W/config" \
     "$ALERT" pulse "interrupt me" >"$W/out" 2>"$W/err" &
   local pid=$!
