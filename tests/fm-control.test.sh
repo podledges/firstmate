@@ -28,6 +28,13 @@ set -u
 
 CONTROL="$ROOT/bin/fm-control.sh"
 SEND="$ROOT/bin/fm-send.sh"
+# Resolved once here, before any fakebin `sleep` shim can shadow it, so the
+# stub below delegates to the host's real sleep instead of assuming it sits at
+# /bin/sleep. A host without that path (NixOS ships almost nothing in /bin)
+# made the shim a silent no-op, which read as Devin pressing its second Escape
+# 0.02s after the first and failed the press-gap assertion for a reason that
+# had nothing to do with the code under test.
+REAL_SLEEP=$(command -v sleep)
 # fm_test_tmproot's own cleanup trap fires when its command substitution exits,
 # so recreate the root before resolving it and clean it up from this file's trap.
 TMP_ROOT=$(fm_test_tmproot fm-control)
@@ -149,6 +156,14 @@ case "${1:-}" in
          && { [ "$payload" = Escape ] || [ "$payload" = C-c ]; }; then
         printf 'zsh' > "$D/command"
       fi
+      # A modelled approval dialog: Escape cancels it and hands the composer
+      # back, which is the whole postcondition dismiss-prompt verifies. With
+      # FM_FAKE_DIALOG_STICKY set the dialog survives the key, modelling the
+      # case where the dismissal must be reported as failed.
+      if [ "$payload" = Escape ] && [ -f "$D/dialog" ] \
+         && [ -z "${FM_FAKE_DIALOG_STICKY:-}" ]; then
+        rm -f "$D/dialog"
+      fi
       if [ "$payload" = Escape ] && [ -n "${FM_FAKE_MUSE_LOG:-}" ]; then
         if [ -n "${FM_FAKE_MUSE_DISAPPEAR_BEFORE_ACK:-}" ]; then
           : > "$D/muse-ack-pending"
@@ -190,6 +205,7 @@ case "${1:-}" in
         exit 0
       fi
     fi
+    if [ -f "$D/dialog" ]; then cat "$D/dialog"; exit 0; fi
     if [ -f "$D/devin" ]; then devin_screen "$(cat "$D/devin")"; elif [ -f "$D/pane" ]; then cat "$D/pane"; else printf '╭────╮\n│    │\n╰────╯\n'; fi
     exit 0 ;;
   list-windows)
@@ -199,9 +215,11 @@ esac
 exit 0
 SH
   chmod +x "$fb/tmux"
-  cat > "$fb/sleep" <<'SH'
+  cat > "$fb/sleep" <<SH
 #!/usr/bin/env bash
-if [ -f "$FM_FAKE_DIR/devin" ]; then exec /bin/sleep "$@"; fi
+if [ -f "\$FM_FAKE_DIR/devin" ]; then exec '$REAL_SLEEP' "\$@"; fi
+SH
+  cat >> "$fb/sleep" <<'SH'
 if [ -n "${FM_FAKE_MUSE_DISAPPEAR_BEFORE_ACK:-}" ] \
    && [ -e "$FM_FAKE_DIR/muse-ack-pending" ]; then
   rm -f "$FM_FAKE_DIR/muse-ack-pending"
@@ -264,8 +282,33 @@ run_control() {
     FM_FAKE_MUSE_DISAPPEAR_BEFORE_ACK="${FM_FAKE_MUSE_DISAPPEAR_BEFORE_ACK:-}" \
     FM_FAKE_INTERRUPT_STOPS_AGENT="${FM_FAKE_INTERRUPT_STOPS_AGENT:-}" \
     FM_FAKE_DEVIN_PICKER_STUCK="${FM_FAKE_DEVIN_PICKER_STUCK:-}" \
+    FM_FAKE_DIALOG_STICKY="${FM_FAKE_DIALOG_STICKY:-}" \
     FM_FAKE_FOCUSED="${FM_FAKE_FOCUSED:-0}" \
     "$CONTROL" "$@" 2>&1
+}
+
+# park_on_approval_dialog: render the pane as a Claude tool-approval dialog,
+# transcribed from one measured live on claude 2.1.223 through Herdr (the
+# 2026-12-15 wedge). The stub serves this as capture-pane output until an
+# Escape clears it, so the composer reads pending exactly as the real one did.
+park_on_approval_dialog() {  # <case-dir>
+  cat > "$1/fake/dialog" <<'SCREEN'
+● Running 1 shell command…
+  ⎿  $ rm -f /tmp/probe
+
+──────────────────────────────────────────────────────────────────────────────
+ Bash command
+
+   rm -f /tmp/probe
+   Run shell command
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to tmp/ from this project
+   3. No
+
+ Esc to cancel · Tab to amend · ctrl+e to explain
+SCREEN
 }
 
 alive_as() {  # <case-dir> <command-name>
@@ -1207,7 +1250,192 @@ test_focus_and_composer_preconditions_refuse_every_control_verb() {
   pass "fm-control: focused and pending-composer panes refuse every lifecycle verb before terminal or durable-state mutation"
 }
 
+# --- dismiss-prompt ---------------------------------------------------------
+#
+# The regression these pin: on 2026-12-14/15 six workers came back from a
+# runtime-backend restart without their launch flags, raised an ordinary
+# command-approval dialog on their next tool call, and parked. Every verb
+# above refuses on exactly that composer state, so the dialog blocked the
+# verbs that would have cleared it and only a human at the keyboard could
+# recover the worker. dismiss-prompt is the one narrow way out, and what makes
+# it safe is everything it still refuses to do.
+
+busy_verdict() {  # <case-dir> <id>
+  ( . "$ROOT/bin/fm-busy-lib.sh"; fm_busy_classify tmux fake:win claude "$2" "$1/home/state" )
+}
+
+arm_busy_claude() {  # <case-dir> <id>
+  local gen
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$1/home/state" "$2")
+  printf 'busy_gen=%s\n' "$gen" >> "$1/home/state/$2.meta"
+}
+
+test_dismiss_prompt_cancels_a_recognised_dialog_with_one_cancel_key() {
+  local dir out rc
+  dir=$(new_case dismiss-ok)
+  add_task "$dir" d1 claude
+  alive_as "$dir" claude
+  park_on_approval_dialog "$dir"
+  arm_busy_claude "$dir" d1
+  case "$(busy_verdict "$dir" d1)" in busy*) : ;; *) false ;; esac \
+    || fail "setup: the armed worker should read busy, got: $(busy_verdict "$dir" d1)"
+
+  out=$(run_control "$dir" d1 dismiss-prompt); rc=$?
+
+  expect_code 0 "$rc" "dismiss-prompt should clear a recognised approval dialog"$'\n'"$out"
+  assert_contains "$out" "prompt-dismissed d1" "the outcome should name the task it cleared"
+  assert_contains "$out" "Claude tool-approval dialog" "the outcome should name the prompt it cancelled"
+  [ "$(keys_sent "$dir")" = Escape ] \
+    || fail "dismiss-prompt must send exactly one Escape, got: $(keys_sent "$dir")"
+  assert_no_grep '^Enter$' "$dir/fake/keys" \
+    "dismiss-prompt must never submit an Enter into a dialog"
+  [ ! -s "$dir/fake/literal" ] \
+    || fail "dismiss-prompt must never type text: $(literals "$dir")"
+  [ "$(busy_verdict "$dir" d1)" = "idle fm-interrupt" ] \
+    || fail "a verified dismissal must leave the worker classifying idle, got: $(busy_verdict "$dir" d1)"
+  pass "fm-control dismiss-prompt: one cancel key clears a recognised dialog, with no Enter and no typed text, and the busy record reads idle"
+}
+
+test_dismiss_prompt_refuses_a_pane_that_is_not_a_recognised_prompt() {
+  local dir out rc before
+  dir=$(new_case dismiss-draft)
+  add_task "$dir" d2 claude
+  alive_as "$dir" claude
+  arm_busy_claude "$dir" d2
+  before=$(cat "$dir/home/state/d2.busy-state")
+  # The captain's own half-typed line: a pending composer, but no dialog.
+  printf '╭──────────────╮\n│ captain draft │\n╰──────────────╯\n' > "$dir/fake/pane"
+
+  out=$(run_control "$dir" d2 dismiss-prompt); rc=$?
+
+  [ "$rc" -ne 0 ] || fail "dismiss-prompt must refuse a pane that is not showing a recognised prompt"$'\n'"$out"
+  assert_contains "$out" "not showing a prompt this plane recognises" \
+    "the refusal should say the surface was not recognised"
+  [ -z "$(keys_sent "$dir")" ] \
+    || fail "dismiss-prompt sent keys into an unrecognised surface: $(keys_sent "$dir")"
+  [ ! -s "$dir/fake/literal" ] || fail "dismiss-prompt typed text into an unrecognised surface"
+  [ "$(cat "$dir/home/state/d2.busy-state")" = "$before" ] \
+    || fail "a refused dismissal must not touch the busy record"
+  pass "fm-control dismiss-prompt: a pending composer that is not a recognised dialog is refused untouched"
+}
+
+test_dismiss_prompt_refuses_stale_dialog_and_stopped_agent() {
+  local dir out rc
+  dir=$(new_case dismiss-stale)
+  add_task "$dir" d7 claude
+  alive_as "$dir" claude
+  park_on_approval_dialog "$dir"
+  printf '\n❯ unfinished input\n' >> "$dir/fake/dialog"
+  out=$(run_control "$dir" d7 dismiss-prompt); rc=$?
+  [ "$rc" -ne 0 ] && [ -z "$(keys_sent "$dir")" ] \
+    || fail "old dialog text must never trigger dismissal: $out"
+
+  park_on_approval_dialog "$dir"
+  alive_as "$dir" zsh
+  out=$(run_control "$dir" d7 dismiss-prompt); rc=$?
+  [ "$rc" -ne 0 ] && [ -z "$(keys_sent "$dir")" ] \
+    || fail "a stopped agent's screen cannot authorize dismissal: $out"
+  pass "fm-control dismiss-prompt: old dialog text and stopped agents are refused untouched"
+}
+
+test_dismiss_prompt_refuses_a_focused_pane() {
+  local dir out rc before
+  dir=$(new_case dismiss-focused)
+  add_task "$dir" d3 claude
+  alive_as "$dir" claude
+  park_on_approval_dialog "$dir"
+  arm_busy_claude "$dir" d3
+  before=$(cat "$dir/home/state/d3.busy-state")
+
+  out=$(FM_FAKE_FOCUSED=1 run_control "$dir" d3 dismiss-prompt); rc=$?
+
+  [ "$rc" -ne 0 ] || fail "dismiss-prompt must refuse a pane the captain is looking at"$'\n'"$out"
+  assert_contains "$out" "focus" "the refusal should name the focus state it read"
+  [ -z "$(keys_sent "$dir")" ] \
+    || fail "dismiss-prompt sent keys into a focused pane: $(keys_sent "$dir")"
+  [ "$(cat "$dir/home/state/d3.busy-state")" = "$before" ] \
+    || fail "a refused dismissal must not touch the busy record"
+  pass "fm-control dismiss-prompt: a focused pane keeps the shared guard and is refused"
+}
+
+test_dismiss_prompt_refuses_a_harness_with_no_verified_cancel_key() {
+  local dir out rc harness
+  for harness in codex opencode pi grok cursor gemini; do
+    dir=$(new_case "dismiss-$harness")
+    add_task "$dir" d4 "$harness"
+    alive_as "$dir" "$harness"
+    park_on_approval_dialog "$dir"
+
+    out=$(run_control "$dir" d4 dismiss-prompt); rc=$?
+
+    [ "$rc" -ne 0 ] || fail "dismiss-prompt must refuse $harness, which has no measured cancel key"$'\n'"$out"
+    assert_contains "$out" "no verified key that cancels a pending prompt" \
+      "the $harness refusal should say no cancel key is verified for it"
+    [ -z "$(keys_sent "$dir")" ] \
+      || fail "dismiss-prompt sent keys for unmeasured harness $harness: $(keys_sent "$dir")"
+  done
+  pass "fm-control dismiss-prompt: an adapter with no measured cancel key is refused rather than guessed at"
+}
+
+test_dismiss_prompt_reports_a_dialog_that_survives_the_cancel_key() {
+  local dir out rc before
+  dir=$(new_case dismiss-sticky)
+  add_task "$dir" d5 claude
+  alive_as "$dir" claude
+  park_on_approval_dialog "$dir"
+  arm_busy_claude "$dir" d5
+  before=$(cat "$dir/home/state/d5.busy-state")
+
+  out=$(FM_FAKE_DIALOG_STICKY=1 run_control "$dir" d5 dismiss-prompt); rc=$?
+
+  [ "$rc" -ne 0 ] || fail "a dialog still on screen after the cancel key must not be reported as dismissed"$'\n'"$out"
+  assert_contains "$out" "still shows" "the failure should say the prompt is still there"
+  assert_contains "$out" "still needs the captain" "the failure should hand the prompt back to the captain"
+  [ "$(keys_sent "$dir")" = Escape ] \
+    || fail "a failed dismissal must still have sent exactly one cancel key, got: $(keys_sent "$dir")"
+  assert_no_grep '^Enter$' "$dir/fake/keys" \
+    "a failed dismissal must never escalate to Enter"
+  [ "$(cat "$dir/home/state/d5.busy-state")" = "$before" ] \
+    || fail "a failed dismissal must not touch the busy record"
+  pass "fm-control dismiss-prompt: a prompt that survives one cancel key is reported honestly, never retried into a selection"
+}
+
+test_dismiss_prompt_is_the_only_verb_that_acts_on_a_parked_dialog() {
+  local dir out rc verb
+  for verb in interrupt exit relaunch; do
+    dir=$(new_case "dialog-blocks-$verb")
+    add_task "$dir" d6 claude
+    alive_as "$dir" claude
+    park_on_approval_dialog "$dir"
+
+    if [ "$verb" = relaunch ]; then
+      out=$(run_control "$dir" d6 relaunch --note "wedged on a dialog"); rc=$?
+    else
+      out=$(run_control "$dir" d6 "$verb"); rc=$?
+    fi
+
+    expect_code 4 "$rc" "$verb must keep refusing a pane parked on an approval dialog"$'\n'"$out"
+    # The exact verdict is the backend's to decide and differs by classifier:
+    # Herdr read composer-pending on the live wedge, while this stub's tmux
+    # classifier reads composer-unknown on the same screen, because the dialog
+    # replaces the composer box rather than filling it. Either way the verb
+    # must refuse on a composer verdict and touch nothing.
+    assert_contains "$out" "safety=composer-" \
+      "$verb should still refuse a parked dialog on a composer verdict"
+    [ -z "$(keys_sent "$dir")" ] || fail "$verb sent keys into a parked dialog: $(keys_sent "$dir")"
+    [ ! -s "$dir/fake/literal" ] || fail "$verb typed text into a parked dialog"
+  done
+  pass "fm-control: interrupt, exit and relaunch still refuse a parked dialog, so dismiss-prompt cannot be reached by accident"
+}
+
 test_focus_and_composer_preconditions_refuse_every_control_verb
+test_dismiss_prompt_cancels_a_recognised_dialog_with_one_cancel_key
+test_dismiss_prompt_refuses_a_pane_that_is_not_a_recognised_prompt
+test_dismiss_prompt_refuses_stale_dialog_and_stopped_agent
+test_dismiss_prompt_refuses_a_focused_pane
+test_dismiss_prompt_refuses_a_harness_with_no_verified_cancel_key
+test_dismiss_prompt_reports_a_dialog_that_survives_the_cancel_key
+test_dismiss_prompt_is_the_only_verb_that_acts_on_a_parked_dialog
 test_exit_types_each_harness_verified_command
 test_interrupt_sends_each_harness_verified_key
 test_devin_interrupt_invalidates_busy

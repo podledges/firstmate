@@ -1330,6 +1330,27 @@ FM_HERDR_SUBMIT_CONFIRM_LIVE=1 tests/fm-herdr-submit-confirm-live-e2e.test.sh
 ok - live Herdr submit confirm: Claude Code (2.1.283 (Claude Code)) on herdr 0.9.0 proves and submits a typed /exit behind its command popup
 ```
 
+### Claude tool approval on flagless resume
+
+Verified 2026-12-15 with Claude Code 2.1.223 and Herdr 0.8.2.
+
+```sh
+FM_HERDR_CLAUDE_RESUME_LIVE=1 bash tests/fm-herdr-claude-resume-live-e2e.test.sh
+```
+
+```text
+ok - live Claude (2.1.223 (Claude Code)) on herdr 0.8.2: flagless resume parks on approval, is not busy, and Escape clears the prompt without running the tool
+ok - live Claude (2.1.223 (Claude Code)) on herdr 0.8.2: flagless resume honors the bypass posture in worker-local settings
+```
+
+The guard starts a real Claude session in an isolated Herdr lab with the managed bypass flag, exits its process, and restarts it with just `--resume <id>` in the same directory.
+It replays the flagless command shape rather than stopping the Herdr server.
+A loopback Messages fixture makes the same harmless tool request each time without using an account or model quota.
+The control case must keep its marker file, classify the approval screen as not busy even with an open busy record, and get a pending-composer refusal from all three ordinary lifecycle verbs.
+Escape must leave the file untouched and return the composer to empty.
+With the worker-local bypass posture present, the same flagless resume must execute the request and remove the marker.
+See [Agent lifecycle control](../agent-control.md#input-safety-precondition) and [Claude permission mode](../configuration.md#claude-permission-mode-configclaude-permission-mode) for supported boundaries.
+
 ### Claude background-task exit picker
 
 Measured 2026-10-05 against Claude Code 2.1.289 in an isolated tmux session.

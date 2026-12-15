@@ -885,12 +885,16 @@ The token is the file's whitespace-trimmed content.
 
 An absent file defaults to bypass, so an unconfigured home launches with the bypass permission flag.
 Auto is Claude Code's classifier-reviewed permission mode, for a captain who refuses to run workers in bypass mode.
-Only the permission flag changes between the two modes.
-The environment prefix, inline settings, model, effort flags, and the task-channel `--add-dir` grant below stay the same in both.
+The two modes use the same environment prefix, inline settings, model, effort flags, and task-channel `--add-dir` grant below.
 
 Every Claude launch, in both modes, also passes `--add-dir` for exactly this task's Firstmate channel directories, resolved to real paths: a secondmate gets the parent home's `state/<id>.inbox` it reads its steers from; a ship or scout worker gets this home's `state/operational-inbox` (its launch record), `state/<id>.inbox` (its steers), `data/<id>` (its brief and report), and the code root's `.agents/skills`.
 The grant exists because Claude Code path-checks the Read/Glob/Grep file tools against cwd plus `--add-dir`, and since 2.1.257 the first outside read in `auto` mode parks the pane on a one-time interactive question, while a "Block" answer there writes `permissions.blockReadsOutsideWorkingDirectories` into user settings and then refuses the same reads under bypass too.
 It never covers the whole `state/` or anything wider.
+
+For managed Claude ships and scouts, Firstmate also saves the same task-channel directories in the disposable worktree's untracked `.claude/settings.local.json`.
+It saves `bypassPermissions` there only when the managed launch already uses bypass, so a native session restore that preserves the worktree but drops the original command-line flags can retain that permission mode.
+Claude does not accept `auto` from this settings scope, so `auto` remains a managed launch flag rather than a guarantee on a flagless restore.
+This does not replay other launch options, change secondmate home settings, or set permission policy for raw commands.
 
 Any other value or an unreadable file refuses every spawn from that home, whichever harness it would launch.
 This happens before any endpoint, worktree, or task record exists.

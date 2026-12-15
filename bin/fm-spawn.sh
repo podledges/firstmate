@@ -393,6 +393,8 @@
 #   worktree, or record exists and names the accepted values. The file is read
 #   on every spawn and relaunch, so a change reaches the next launch without a
 #   restart, and it is inherited into secondmate homes (bin/fm-config-inherit-lib.sh).
+#   For flagless resumes of managed Claude ships and scouts, see the worktree
+#   settings and limitations in docs/configuration.md "Claude permission mode".
 # Worker tool exclusions:
 #   docs/configuration.md "Worker tool exclusions" owns config/crew-exclude-tools
 #   and its operator contract. Resolve it with bin/fm-exclude-tools-lib.sh
@@ -3008,28 +3010,65 @@ rovo_config_override_flag() {
 # directory that does not exist at launch would leave the channel created
 # later outside the grant. The grant never covers the whole state/ (watcher
 # internals live there) or anything wider.
-claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
+# Name the same channels for the launch flags and the durable settings. Only
+# the flag builder creates them so failure stays with the launch check.
+claude_task_channel_dirs() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
   local kind=$1 state_dir=$2 data_dir=$3 code_root=$4 id=$5
-  local state_real data_real root_real out='' d
-  local dirs=()
+  local state_real data_real root_real
   state_real=$(cd "$state_dir" && pwd -P) || return 1
   case "$kind" in
   secondmate)
-    mkdir -p "$state_real/$id.inbox/handled" || return 1
-    dirs=("$state_real/$id.inbox")
+    printf '%s\n' "$state_real/$id.inbox"
     ;;
   *)
     data_real=$(cd "$data_dir" && pwd -P) || return 1
     root_real=$(cd "$code_root" && pwd -P) || return 1
     [ -d "$root_real/.agents/skills" ] || return 1
-    mkdir -p "$state_real/operational-inbox" "$state_real/$id.inbox/handled" "$data_real/$id" || return 1
-    dirs=("$state_real/operational-inbox" "$state_real/$id.inbox" "$data_real/$id" "$root_real/.agents/skills")
+    printf '%s\n' "$state_real/operational-inbox" "$state_real/$id.inbox" "$data_real/$id" "$root_real/.agents/skills"
     ;;
   esac
-  for d in "${dirs[@]}"; do
+}
+
+claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
+  local id=$5 out='' d dirs
+  dirs=$(claude_task_channel_dirs "$@") || return 1
+  # The state channel dirs are created lazily by their first record, so they
+  # are made here: an --add-dir naming a directory that does not exist at
+  # launch would leave the channel created later outside the grant.
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    case "$d" in
+      */.agents/skills) ;;
+      *"/$id.inbox") mkdir -p "$d/handled" || return 1 ;;
+      *) mkdir -p "$d" || return 1 ;;
+    esac
     out="$out--add-dir $(shell_quote "$d") "
-  done
+  done <<EOF
+$dirs
+EOF
   printf '%s' "$out"
+}
+
+# Emit permission members for the worker's local settings file. A native
+# session restore can reuse the cwd without the original permission flags.
+# Claude honors bypassPermissions from this scope, but not auto.
+claude_permissions_json() {  # <permission-mode> <kind> <state-dir> <data-dir> <code-root> <task-id>
+  local mode=$1 dirs d members='' list=''
+  shift
+  dirs=$(claude_task_channel_dirs "$@") || return 1
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    [ -z "$list" ] || list="$list,"
+    list="$list\"$(json_escape "$d")\""
+  done <<EOF
+$dirs
+EOF
+  [ "$mode" != bypass ] || members='"defaultMode":"bypassPermissions"'
+  if [ -n "$list" ]; then
+    [ -z "$members" ] || members="$members,"
+    members="$members\"additionalDirectories\":[$list]"
+  fi
+  printf '%s' "$members"
 }
 
 resolved_existing_dir() {
@@ -4738,6 +4777,20 @@ exclude_path() {
   mkdir -p "$(dirname "$EXCL")"
   grep -qxF "$rel" "$EXCL" 2>/dev/null || echo "$rel" >>"$EXCL"
 }
+# Claude settings contain launch-time permission posture. They must remain
+# local to the isolated worktree, including when retiring an old Claude launch.
+if [ "$KIND" != secondmate ]; then
+  case "$HARNESS:${RELAUNCH_PRIOR_HARNESS:-}" in
+    claude*:*|*:claude*)
+      claude_settings="$WT/.claude/settings.local.json"
+      if [ -L "$WT/.claude" ] || [ -L "$claude_settings" ] ||
+        git -C "$WT" ls-files --error-unmatch -- .claude/settings.local.json >/dev/null 2>&1; then
+        echo "error: refusing to manage Claude worker settings at a symlinked or tracked path: $claude_settings" >&2
+        exit 1
+      fi
+      ;;
+  esac
+fi
 if [ "$RELAUNCH" -eq 1 ]; then
   # Retire the previous incarnation's per-task harness wiring before arming the
   # new one. Without this, a harness switch would leave the old adapter's hook
@@ -4819,10 +4872,31 @@ if [ "$KIND" != secondmate ]; then
     j_stop=$(json_escape "touch $(shell_quote "$TURNEND"); $busy_cmd_prefix idle $busy_suffix --event stop 2>/dev/null || true")
     j_stopfail=$(json_escape "$busy_cmd_prefix idle $busy_suffix --event stop-failure 2>/dev/null || true")
     j_sessionend=$(json_escape "$busy_cmd_prefix idle $busy_suffix --event session-end 2>/dev/null || true")
-    cat >"$WT/.claude/settings.local.json" <<EOF
-{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"$j_submit"}]}],"Stop":[{"hooks":[{"type":"command","command":"$j_stop"}]}],"StopFailure":[{"hooks":[{"type":"command","command":"$j_stopfail"}]}],"SessionEnd":[{"hooks":[{"type":"command","command":"$j_sessionend"}]}]}}
-EOF
+    j_permissions=''
+    # Raw commands own their own argv and must not acquire permissions the
+    # caller did not request through the managed launch template.
+    if [ "$RAW_LAUNCH" -eq 0 ]; then
+      j_permissions=$(claude_permissions_json "$CLAUDE_PERMISSION_MODE" "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
+        echo "error: could not resolve $ID's durable Claude permissions" >&2
+        exit 1
+      }
+      j_permissions=",\"permissions\":{$j_permissions}"
+    fi
     exclude_path '.claude/settings.local.json'
+    claude_settings_tmp=$(mktemp "$WT/.claude/.fm-settings.XXXXXX") || exit 1
+    if ! cat > "$claude_settings_tmp" <<EOF
+{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"$j_submit"}]}],"Stop":[{"hooks":[{"type":"command","command":"$j_stop"}]}],"StopFailure":[{"hooks":[{"type":"command","command":"$j_stopfail"}]}],"SessionEnd":[{"hooks":[{"type":"command","command":"$j_sessionend"}]}]}$j_permissions}
+EOF
+    then
+      rm -f "$claude_settings_tmp"
+      echo "error: could not stage Claude worker settings at $claude_settings" >&2
+      exit 1
+    fi
+    if [ -d "$claude_settings" ] || ! mv -f "$claude_settings_tmp" "$claude_settings"; then
+      rm -f "$claude_settings_tmp"
+      echo "error: could not write Claude worker settings at $claude_settings" >&2
+      exit 1
+    fi
     ;;
   devin)
     if [ "$RAW_LAUNCH" -eq 0 ]; then

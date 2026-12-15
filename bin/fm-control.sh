@@ -8,6 +8,7 @@
 #                                         [--effort <level>]
 #                                         [--pi-extension <absolute-file>]
 #                                         (--note <text> | --note-file <path>)
+#        fm-control.sh <task-id> dismiss-prompt
 #
 # Why this exists, and how it differs from fm-send.sh. bin/fm-send.sh is the
 # DATA plane: conversational text for the agent to read, always routing-marked
@@ -92,6 +93,11 @@
 #              the prior durable record in place and reports the concrete
 #              state; it never leaves a half-transitioned task claiming to be
 #              running.
+#   dismiss-prompt
+#              Cancel a recognized Claude approval prompt in a live, unfocused
+#              pane. Sends exactly one Escape, never a selection or text. It
+#              succeeds only when the prompt is gone and the composer is empty.
+#              Other verbs never call it.
 #
 # Teardown and discard are NOT verbs here and never will be. `exit` stops an
 # agent and preserves everything else; removing a worktree, killing an
@@ -634,6 +640,72 @@ do_interrupt() {
   cancel=$(deliver_interrupt) || return $?
   proof=$(verify_interrupt_running) || return $?
   printf '%s cancel=%s' "$proof" "$cancel"
+}
+
+# Cancel one positively recognized prompt. The dialog replaces the composer,
+# so an unknown composer is expected on some backends; an empty one is a
+# contradiction. Busy-state records are not evidence of process identity, and
+# are written only once the dismissal is verified.
+do_dismiss_prompt() {
+  local key focus screen dialog composer after_screen after_composer gap
+  key=$(fm_control_dismiss_key "$HARNESS") \
+    || die "harness $HARNESS has no verified key that cancels a pending prompt without answering it; refusing to guess one. Only the captain can clear this prompt"
+  fm_control_backend_supports_key "$BACKEND" "$key" \
+    || die "harness $HARNESS cancels a prompt with $key, which the $BACKEND backend cannot deliver; refusing to send a different key"
+
+  [ "$(agent_state)" = alive ] \
+    || die "task $ID's recorded endpoint has no positively identified running agent; refusing to send a cancel key"
+
+  screen=$(fm_backend_visible_capture "$BACKEND" "$T" "$LABEL" 2>/dev/null) \
+    || die "task $ID's screen could not be read, so there is no proof it is parked on a dismissable prompt; nothing was sent"
+  dialog=$(fm_control_dismissable_prompt "$HARNESS" "$screen") \
+    || die "task $ID is not showing a prompt this plane recognises as dismissable; refusing to press a key into an unrecognised surface. Read the pane and clear it by hand if it needs clearing"
+
+  composer=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || composer=unknown
+  case "$composer" in
+    pending|unknown) ;;
+    *) die "task $ID renders $dialog but its composer reads '$composer'; nothing was sent" ;;
+  esac
+
+  focus=$(fm_backend_focus_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || focus=unknown
+  [ "$focus" = unfocused ] \
+    || die "task $ID's pane reads focus '$focus'; refusing to send a cancel key into a pane the captain may be using"
+  fm_backend_send_key "$BACKEND" "$T" "$key" "$LABEL" \
+    || die "task $ID shows $dialog and the $key that cancels it was not delivered; nothing else was typed"
+  gap=$(fm_control_interrupt_press_gap "$HARNESS") || gap=0.2
+  sleep "$gap"
+  sleep "$SETTLE_WAIT"
+
+  after_screen=$(fm_backend_visible_capture "$BACKEND" "$T" "$LABEL" 2>/dev/null) || after_screen=
+  after_composer=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || after_composer=unknown
+  if [ -z "$after_screen" ]; then
+    die "task $ID was sent one $key to cancel $dialog, but its screen could not be read afterwards, so the dismissal is unproven"
+  fi
+  if fm_control_dismissable_prompt "$HARNESS" "$after_screen" >/dev/null; then
+    die "task $ID still shows $dialog after one $key; nothing further was sent, and this prompt still needs the captain"
+  fi
+  if [ "$after_composer" != empty ]; then
+    die "task $ID no longer shows $dialog after one $key, but its composer reads '$after_composer' rather than empty, so the pane is not proven clear"
+  fi
+  record_dismissed_prompt_idle
+  printf '%s' "$dialog"
+}
+
+# A cancelled tool call fires no Stop hook, so the busy record would keep
+# reading busy for a worker that now sits at an empty prompt. Same record the
+# fm-send Escape path writes; reached only after the dismissal is verified.
+record_dismissed_prompt_idle() {
+  local gen
+  case "$HARNESS" in claude*) : ;; *) return 0 ;; esac
+  [ -f "$STATE/$ID.busy-gen" ] || return 0
+  gen=$(fm_meta_get "$META" busy_gen)
+  if [ -n "$gen" ]; then
+    "$FM_ROOT/bin/fm-busy-event.sh" apply "$STATE" "$ID" idle \
+      --gen "$gen" --source fm-interrupt --event interrupt >/dev/null
+  else
+    "$FM_ROOT/bin/fm-busy-event.sh" apply "$STATE" "$ID" idle \
+      --current-gen --source fm-interrupt --event interrupt >/dev/null
+  fi || die "task $ID's prompt was dismissed, but its idle record could not be written"
 }
 
 # Drop busy_gen from the task record when it still names <gen>.
@@ -1281,5 +1353,9 @@ case "$VERB" in
     ;;
   relaunch)
     do_relaunch
+    ;;
+  dismiss-prompt)
+    result=$(do_dismiss_prompt)
+    echo "prompt-dismissed $ID harness=$HARNESS backend=$BACKEND prompt=$result"
     ;;
 esac
