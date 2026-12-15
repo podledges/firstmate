@@ -665,6 +665,341 @@ SH
   pass "a stalled repository probe is reported as no answer, not as not a repository"
 }
 
+# --- groups and the Windows notification ------------------------------------
+#
+# The notification is the captain's only passive signal that his tooling has
+# fallen behind, so its cadence is observed here rather than asserted: a stub
+# toast records every call, and the check's clock is driven, so each case can
+# say exactly how many toasts a given sequence of scans produced.
+#
+# Grouping is the opt-in. A registry with no groups must raise nothing at all,
+# which is what keeps every home that predates groups behaving as it always has.
+
+TOAST_STUB="$TMP_ROOT/toast-stub.sh"
+mkdir -p "$TMP_ROOT"
+cat > "$TOAST_STUB" <<'SH'
+#!/usr/bin/env bash
+printf '%s|%s\n' "$1" "$2" >> "$FM_TOAST_LOG"
+SH
+chmod 0755 "$TOAST_STUB"
+
+# run_notify_check <home> <path> <log> <now>: one sweep with the toast stubbed
+# and the record clock driven, so cadence is a property the case controls.
+run_notify_check() {
+  local home=$1 path=$2 log=$3 now=$4
+  local status=0
+  env FM_CHECK_TIMEOUT=30 FM_HOME="$home" PATH="$path" FM_TOOL_UPDATE_INTERVAL=0 \
+    FM_WINDOWS_TOAST_BIN="$TOAST_STUB" FM_TOAST_LOG="$log" FM_TOOL_UPDATE_NOW="$now" \
+    "$CHECK" >/dev/null 2>&1 || status=$?
+  expect_code 0 "$status" "check exit"
+}
+
+toast_count() {
+  [ -f "$1" ] || { printf '0\n'; return 0; }
+  wc -l < "$1" | tr -d '[:space:]'
+}
+
+# A grouped tool that is behind, built from the PATH skew the check already
+# detects, so the notification is driven by a real finding rather than a flag.
+skewed_group_home() {
+  local name=$1 group=$2 home stale fresh
+  home=$(make_home "$name")
+  stale="$TMP_ROOT/$name/old/bin"
+  fresh="$TMP_ROOT/$name/new/bin"
+  make_copy "$stale" "$TOOL" 'herdr 0.8.0'
+  make_copy "$fresh" "$TOOL" 'herdr 0.8.2'
+  write_config "$home" "{\"groups\":[{\"name\":\"$group\",\"tools\":[{\"name\":\"herdr\",\"command\":\"$TOOL\"}]}]}"
+  printf '%s\n' "$home"
+}
+
+test_a_grouped_tool_behind_raises_one_toast_naming_the_group() {
+  local home log report
+  home=$(skewed_group_home notify-one nixOS)
+  log="$TMP_ROOT/notify-one/toasts.log"
+  : > "$log"
+  run_notify_check "$home" "$(fixture_path "$TMP_ROOT/notify-one/old/bin:$TMP_ROOT/notify-one/new/bin")" "$log" 1800000000
+  [ "$(toast_count "$log")" = 1 ] || fail "a grouped tool behind raised $(toast_count "$log") toasts, expected exactly 1"
+  report=$(cat "$log")
+  assert_contains "$report" "nixOS" "the toast does not name the group"
+  assert_contains "$report" "herdr" "the toast does not name the tool that is behind"
+  pass "a grouped tool that is behind raises one toast naming the group and the tool"
+}
+
+test_an_ungrouped_tool_behind_raises_no_toast_at_all() {
+  local home stale fresh log out
+  # The shape every home had before groups existed. It must still report, and it
+  # must notify nothing.
+  home=$(make_home notify-ungrouped)
+  stale="$TMP_ROOT/notify-ungrouped/old/bin"
+  fresh="$TMP_ROOT/notify-ungrouped/new/bin"
+  make_copy "$stale" "$TOOL" 'herdr 0.8.0'
+  make_copy "$fresh" "$TOOL" 'herdr 0.8.2'
+  write_config "$home" "{\"tools\":[{\"name\":\"herdr\",\"command\":\"$TOOL\"}]}"
+  log="$TMP_ROOT/notify-ungrouped/toasts.log"
+  : > "$log"
+  out="$home/out.txt"
+  env FM_CHECK_TIMEOUT=30 FM_HOME="$home" PATH="$(fixture_path "$stale:$fresh")" \
+    FM_TOOL_UPDATE_INTERVAL=0 FM_WINDOWS_TOAST_BIN="$TOAST_STUB" FM_TOAST_LOG="$log" \
+    "$CHECK" >"$out" 2>&1
+  assert_contains "$(cat "$out")" "herdr update not in effect" "an ungrouped tool stopped being reported"
+  [ "$(toast_count "$log")" = 0 ] || fail "a registry with no groups raised a toast"
+  assert_absent "$home/state/.tool-updates-notify" "a registry with no groups wrote a notification record"
+  pass "a registry with no groups still reports and never notifies"
+}
+
+test_the_same_outstanding_state_notifies_once_a_day_and_not_between() {
+  local home log path
+  home=$(skewed_group_home notify-cadence nixOS)
+  path=$(fixture_path "$TMP_ROOT/notify-cadence/old/bin:$TMP_ROOT/notify-cadence/new/bin")
+  log="$TMP_ROOT/notify-cadence/toasts.log"
+  : > "$log"
+  run_notify_check "$home" "$path" "$log" 1800000000
+  [ "$(toast_count "$log")" = 1 ] || fail "the first scan raised $(toast_count "$log") toasts, expected 1"
+  run_notify_check "$home" "$path" "$log" 1800003600
+  [ "$(toast_count "$log")" = 1 ] || fail "a scan an hour later raised another toast for the same outstanding state"
+  run_notify_check "$home" "$path" "$log" 1800086340
+  [ "$(toast_count "$log")" = 1 ] || fail "a scan a minute short of a day raised another toast"
+  run_notify_check "$home" "$path" "$log" 1800086400
+  [ "$(toast_count "$log")" = 2 ] || fail "a scan exactly a day later did not repeat the toast"
+  run_notify_check "$home" "$path" "$log" 1800086460
+  [ "$(toast_count "$log")" = 2 ] || fail "a scan just after the repeat raised a third toast"
+  pass "the same outstanding update notifies once, repeats a day later, and is silent in between"
+}
+
+test_the_repeat_is_a_day_after_the_toast_not_a_day_after_the_last_scan() {
+  local home log path
+  # The interval has to be anchored to the toast. Anchoring it to the most recent
+  # scan would let a home that scans every few minutes never reach a day, so the
+  # captain would be told once and then never again.
+  home=$(skewed_group_home notify-anchor nixOS)
+  path=$(fixture_path "$TMP_ROOT/notify-anchor/old/bin:$TMP_ROOT/notify-anchor/new/bin")
+  log="$TMP_ROOT/notify-anchor/toasts.log"
+  : > "$log"
+  run_notify_check "$home" "$path" "$log" 1800000000
+  run_notify_check "$home" "$path" "$log" 1800040000
+  run_notify_check "$home" "$path" "$log" 1800080000
+  [ "$(toast_count "$log")" = 1 ] || fail "scans inside the day raised more than the first toast"
+  run_notify_check "$home" "$path" "$log" 1800086400
+  [ "$(toast_count "$log")" = 2 ] || fail "the repeat did not land a day after the toast, so the interval follows the scans instead"
+  pass "the daily repeat is measured from the toast, not from the most recent scan"
+}
+
+test_notifying_stops_once_nothing_in_the_group_is_behind() {
+  local home log path fresh
+  home=$(skewed_group_home notify-stops nixOS)
+  path=$(fixture_path "$TMP_ROOT/notify-stops/old/bin:$TMP_ROOT/notify-stops/new/bin")
+  log="$TMP_ROOT/notify-stops/toasts.log"
+  : > "$log"
+  run_notify_check "$home" "$path" "$log" 1800000000
+  [ "$(toast_count "$log")" = 1 ] || fail "the first scan did not notify"
+  assert_present "$home/state/.tool-updates-notify" "no notification record was written while a tool was behind"
+
+  # The skew is resolved: both copies are now the same version.
+  fresh="$TMP_ROOT/notify-stops/old/bin"
+  make_copy "$fresh" "$TOOL" 'herdr 0.8.2'
+  run_notify_check "$home" "$path" "$log" 1800086400
+  [ "$(toast_count "$log")" = 1 ] || fail "a group with nothing behind still notified"
+  assert_absent "$home/state/.tool-updates-notify" "the notification record survived the group becoming current"
+  pass "notifying stops as soon as nothing in the group is behind, and the record is cleared"
+}
+
+test_a_returning_condition_notifies_again_without_waiting_out_the_day() {
+  local home log path old
+  home=$(skewed_group_home notify-returns nixOS)
+  path=$(fixture_path "$TMP_ROOT/notify-returns/old/bin:$TMP_ROOT/notify-returns/new/bin")
+  log="$TMP_ROOT/notify-returns/toasts.log"
+  old="$TMP_ROOT/notify-returns/old/bin"
+  : > "$log"
+  run_notify_check "$home" "$path" "$log" 1800000000
+  make_copy "$old" "$TOOL" 'herdr 0.8.2'
+  run_notify_check "$home" "$path" "$log" 1800000060
+  [ "$(toast_count "$log")" = 1 ] || fail "a group that became current notified again"
+  # It falls behind once more, well inside the day the first toast started.
+  make_copy "$old" "$TOOL" 'herdr 0.8.0'
+  run_notify_check "$home" "$path" "$log" 1800000120
+  [ "$(toast_count "$log")" = 2 ] || fail "a condition that returned was suppressed by the interval it had already left"
+  pass "a condition that clears and returns notifies again rather than waiting out the old interval"
+}
+
+test_a_check_failure_is_not_notified_as_an_update_waiting() {
+  local home dir log out
+  # Not knowing what a copy is cannot be presented to the captain as an update
+  # he could go and install.
+  home=$(make_home notify-failure)
+  dir="$TMP_ROOT/notify-failure/bin"
+  make_copy "$dir" "$TOOL" 'no version here'
+  write_config "$home" "{\"groups\":[{\"name\":\"nixOS\",\"tools\":[{\"name\":\"herdr\",\"command\":\"$TOOL\"}]}]}"
+  log="$TMP_ROOT/notify-failure/toasts.log"
+  : > "$log"
+  out="$home/out.txt"
+  env FM_CHECK_TIMEOUT=30 FM_HOME="$home" PATH="$(fixture_path "$dir")" \
+    FM_TOOL_UPDATE_INTERVAL=0 FM_WINDOWS_TOAST_BIN="$TOAST_STUB" FM_TOAST_LOG="$log" \
+    "$CHECK" >"$out" 2>&1
+  assert_contains "$(cat "$out")" "herdr check failed" "the check failure stopped being reported"
+  [ "$(toast_count "$log")" = 0 ] || fail "a check failure was notified as an update waiting for the captain"
+  pass "a check failure is reported but never notified as an update waiting"
+}
+
+test_a_toast_that_did_not_go_out_is_retried_on_the_next_sweep() {
+  local home log path attempts
+  # The 24-hour interval is the captain's silence, so only a toast that was
+  # actually delivered may start it. A toast that failed and was recorded as
+  # delivered buys a day of quiet nothing was heard for, which is exactly the
+  # silence this notification exists to end.
+  home=$(skewed_group_home notify-retry nixOS)
+  path=$(fixture_path "$TMP_ROOT/notify-retry/old/bin:$TMP_ROOT/notify-retry/new/bin")
+  log="$TMP_ROOT/notify-retry/toasts.log"
+  : > "$log"
+  # A toast binary that records the attempt and refuses, the way
+  # fm-windows-toast.sh refuses when PowerShell never reported the toast shown.
+  cat > "$TMP_ROOT/notify-retry/failing-toast.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s|%s\n' "$1" "$2" >> "$FM_TOAST_LOG"
+exit 1
+SH
+  chmod 0755 "$TMP_ROOT/notify-retry/failing-toast.sh"
+
+  env FM_CHECK_TIMEOUT=30 FM_HOME="$home" PATH="$path" FM_TOOL_UPDATE_INTERVAL=0 \
+    FM_WINDOWS_TOAST_BIN="$TMP_ROOT/notify-retry/failing-toast.sh" FM_TOAST_LOG="$log" \
+    FM_TOOL_UPDATE_NOW=1800000000 "$CHECK" >/dev/null 2>&1
+  attempts=$(toast_count "$log")
+  [ "$attempts" = 1 ] || fail "the first sweep attempted $attempts toasts, expected 1"
+  assert_absent "$home/state/.tool-updates-notify" \
+    "a toast that never went out was recorded as delivered, which starts a day of silence"
+
+  # A minute later, far inside the interval a delivered toast would have bought.
+  env FM_CHECK_TIMEOUT=30 FM_HOME="$home" PATH="$path" FM_TOOL_UPDATE_INTERVAL=0 \
+    FM_WINDOWS_TOAST_BIN="$TMP_ROOT/notify-retry/failing-toast.sh" FM_TOAST_LOG="$log" \
+    FM_TOOL_UPDATE_NOW=1800000060 "$CHECK" >/dev/null 2>&1
+  attempts=$(toast_count "$log")
+  [ "$attempts" = 2 ] || fail "the next sweep attempted $attempts toasts in total, so a failed toast was not retried"
+
+  # And the moment the Windows side answers, the toast is recorded and the
+  # interval starts, so the retry does not become a toast on every sweep.
+  env FM_CHECK_TIMEOUT=30 FM_HOME="$home" PATH="$path" FM_TOOL_UPDATE_INTERVAL=0 \
+    FM_WINDOWS_TOAST_BIN="$TOAST_STUB" FM_TOAST_LOG="$log" \
+    FM_TOOL_UPDATE_NOW=1800000120 "$CHECK" >/dev/null 2>&1
+  assert_present "$home/state/.tool-updates-notify" "a delivered toast was not recorded"
+  env FM_CHECK_TIMEOUT=30 FM_HOME="$home" PATH="$path" FM_TOOL_UPDATE_INTERVAL=0 \
+    FM_WINDOWS_TOAST_BIN="$TOAST_STUB" FM_TOAST_LOG="$log" \
+    FM_TOOL_UPDATE_NOW=1800000180 "$CHECK" >/dev/null 2>&1
+  attempts=$(toast_count "$log")
+  [ "$attempts" = 3 ] || fail "a sweep after a delivered toast raised another one inside the interval"
+  pass "a toast that did not go out is retried on the next sweep, and a delivered one starts the interval"
+}
+
+test_a_toast_that_cannot_be_raised_never_costs_the_report() {
+  local home log out
+  # The report line is the captain's other way of hearing this. A Windows side
+  # that is absent, broken, or refusing must not take it away.
+  home=$(skewed_group_home notify-broken nixOS)
+  log="$TMP_ROOT/notify-broken/toasts.log"
+  out="$home/out.txt"
+  env FM_CHECK_TIMEOUT=30 FM_HOME="$home" \
+    PATH="$(fixture_path "$TMP_ROOT/notify-broken/old/bin:$TMP_ROOT/notify-broken/new/bin")" \
+    FM_TOOL_UPDATE_INTERVAL=0 FM_WINDOWS_TOAST_BIN="$TMP_ROOT/there-is-no-such-toast-binary" \
+    FM_TOAST_LOG="$log" "$CHECK" >"$out" 2>&1
+  expect_code 0 "$?" "check exit with no toast binary"
+  assert_contains "$(cat "$out")" "herdr update not in effect" "a toast that could not be raised cost the report line"
+  pass "a toast that cannot be raised never costs the report the captain also reads"
+}
+
+# --- a declared published-version source ------------------------------------
+
+test_the_toast_is_bounded_by_the_room_the_watcher_kill_leaves() {
+  local home log path
+  # The toast runs after the sweep, so a bound longer than what is left inside
+  # FM_CHECK_TIMEOUT lets the watcher kill the check before it records the toast,
+  # and the next poll then raises it again.
+  home=$(skewed_group_home notify-bound nixOS)
+  path=$(fixture_path "$TMP_ROOT/notify-bound/old/bin:$TMP_ROOT/notify-bound/new/bin")
+  log="$TMP_ROOT/notify-bound/toasts.log"
+  : > "$log"
+  cat > "$TMP_ROOT/notify-bound/bound-toast.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${FM_WINDOWS_TOAST_TIMEOUT_SECS:-unset}" >> "$FM_TOAST_LOG"
+SH
+  chmod 0755 "$TMP_ROOT/notify-bound/bound-toast.sh"
+  env FM_CHECK_TIMEOUT=10 FM_HOME="$home" PATH="$path" FM_TOOL_UPDATE_INTERVAL=0 \
+    FM_WINDOWS_TOAST_BIN="$TMP_ROOT/notify-bound/bound-toast.sh" FM_TOAST_LOG="$log" \
+    FM_TOOL_UPDATE_NOW=1800000000 "$CHECK" >/dev/null 2>&1
+  [ "$(cat "$log")" -le 8 ] 2>/dev/null || fail "the toast was given '$(cat "$log")'s, more than the 8s a 10s watcher bound leaves"
+  pass "the toast is bounded by the room the watcher's kill leaves"
+}
+
+test_a_declared_published_version_newer_than_installed_is_reported() {
+  local home dir out report
+  home=$(make_home latest-newer)
+  dir="$TMP_ROOT/latest-newer/bin"
+  make_copy "$dir" "$TOOL" 'herdr 0.8.2'
+  make_copy "$dir" latest-fixture 'herdr 0.9.5'
+  write_config "$home" "{\"tools\":[{\"name\":\"herdr\",\"command\":\"$TOOL\",\"latest\":{\"run\":[\"latest-fixture\"]}}]}"
+  out="$home/out.txt"
+  run_check "$home" "$(fixture_path "$dir")" "$out"
+  report=$(cat "$out")
+  assert_contains "$report" "herdr update available: 0.9.5 is published and 0.8.2 is installed" \
+    "a published version newer than the installed one was not reported"
+  pass "a declared published-version source newer than the installed copy is reported as available"
+}
+
+test_a_declared_published_version_already_installed_is_silent() {
+  local home dir out
+  home=$(make_home latest-same)
+  dir="$TMP_ROOT/latest-same/bin"
+  make_copy "$dir" "$TOOL" 'herdr 0.9.5'
+  make_copy "$dir" latest-fixture 'herdr 0.9.5'
+  write_config "$home" "{\"tools\":[{\"name\":\"herdr\",\"command\":\"$TOOL\",\"latest\":{\"run\":[\"latest-fixture\"]}}]}"
+  out="$home/out.txt"
+  run_check "$home" "$(fixture_path "$dir")" "$out"
+  [ ! -s "$out" ] || fail "a published version already installed was reported as available: $(cat "$out")"
+  pass "a published version already installed is not reported as an available update"
+}
+
+test_the_published_version_is_read_from_the_answer_not_from_a_diagnostic() {
+  local home dir out report
+  # npm writes its diagnostics to stderr ahead of the answer, and an
+  # EBADENGINE warning names an unrelated version. Merging the two streams makes
+  # the first dotted number in the warning the published version, which reports
+  # an update to a release that does not exist; a lower number there hides a
+  # real update instead. The answer to this question is on stdout.
+  home=$(make_home latest-stderr)
+  dir="$TMP_ROOT/latest-stderr/bin"
+  make_copy "$dir" "$TOOL" 'herdr 0.8.2'
+  mkdir -p "$dir"
+  cat > "$dir/latest-fixture" <<'SH'
+#!/usr/bin/env bash
+printf 'npm WARN EBADENGINE Unsupported engine { required: { node: >=18.0.0 } }\n' >&2
+printf '0.9.5\n'
+SH
+  chmod 0755 "$dir/latest-fixture"
+  write_config "$home" "{\"tools\":[{\"name\":\"herdr\",\"command\":\"$TOOL\",\"latest\":{\"run\":[\"latest-fixture\"]}}]}"
+  out="$home/out.txt"
+  run_check "$home" "$(fixture_path "$dir")" "$out"
+  report=$(cat "$out")
+  assert_contains "$report" "herdr update available: 0.9.5 is published and 0.8.2 is installed" \
+    "the published version was not read from the source's own answer"
+  assert_not_contains "$report" "18.0.0" \
+    "a version named in a diagnostic on stderr was read as the published version"
+  pass "the published version is read from the source's answer, never from a diagnostic on stderr"
+}
+
+test_a_published_version_source_that_says_nothing_is_a_failure_not_a_pass() {
+  local home dir out report
+  # A source that was asked and gave no readable answer is how a quietly broken
+  # source turns into a host that is behind and never says so.
+  home=$(make_home latest-mute)
+  dir="$TMP_ROOT/latest-mute/bin"
+  make_copy "$dir" "$TOOL" 'herdr 0.8.2'
+  make_copy "$dir" latest-fixture 'no version at all'
+  write_config "$home" "{\"tools\":[{\"name\":\"herdr\",\"command\":\"$TOOL\",\"latest\":{\"run\":[\"latest-fixture\"]}}]}"
+  out="$home/out.txt"
+  run_check "$home" "$(fixture_path "$dir")" "$out"
+  report=$(cat "$out")
+  assert_contains "$report" "herdr check failed" "a published-version source that answered nothing was read as current"
+  assert_not_contains "$report" "update available" "a source that said nothing was read as an available update"
+  pass "a published-version source that reports no version is a check failure, not a pass"
+}
+
 # --- registry and reporting contract ----------------------------------------
 
 test_absent_registry_is_silent() {
@@ -700,6 +1035,24 @@ test_malformed_registry_is_reported_not_ignored() {
   run_check "$home" "$PATH" "$out"
   assert_contains "$(cat "$out")" "tool herdr announce_args needs announce_pattern" "a command to search with no pattern to search for was accepted"
   pass "a malformed registry is reported instead of quietly skipped"
+}
+
+test_a_group_that_is_not_an_object_is_named_rather_than_called_invalid_json() {
+  local home out report
+  # Writing groups as a list of names is the plausible mistake, and the file is
+  # perfectly valid JSON. Reporting it as invalid JSON sends the operator
+  # hunting for a syntax error that does not exist, so the registry has to name
+  # the shape it actually objects to.
+  home=$(make_home group-not-object)
+  write_config "$home" "{\"groups\":[\"nixOS\"],\"tools\":[{\"name\":\"herdr\",\"command\":\"$TOOL\"}]}"
+  out="$home/out.txt"
+  run_check "$home" "$PATH" "$out"
+  report=$(cat "$out")
+  assert_contains "$report" "every entry in groups must be an object" \
+    "a non-object group entry was not named as the problem"
+  assert_not_contains "$report" "not valid JSON" \
+    "valid JSON was reported as invalid JSON"
+  pass "a group entry that is not an object is named, not reported as invalid JSON"
 }
 
 test_findings_are_reported_once_until_they_change() {
@@ -1094,3 +1447,18 @@ test_a_failed_registration_leaves_no_unregistered_shim
 test_a_failed_rearm_leaves_no_shim_the_trust_binding_lost
 test_arm_resolves_a_relative_home_into_the_shim
 test_armed_check_wakes_the_watcher_with_the_skew_report
+test_a_grouped_tool_behind_raises_one_toast_naming_the_group
+test_an_ungrouped_tool_behind_raises_no_toast_at_all
+test_the_same_outstanding_state_notifies_once_a_day_and_not_between
+test_the_repeat_is_a_day_after_the_toast_not_a_day_after_the_last_scan
+test_notifying_stops_once_nothing_in_the_group_is_behind
+test_a_returning_condition_notifies_again_without_waiting_out_the_day
+test_a_check_failure_is_not_notified_as_an_update_waiting
+test_a_toast_that_cannot_be_raised_never_costs_the_report
+test_a_toast_that_did_not_go_out_is_retried_on_the_next_sweep
+test_the_toast_is_bounded_by_the_room_the_watcher_kill_leaves
+test_a_declared_published_version_newer_than_installed_is_reported
+test_a_declared_published_version_already_installed_is_silent
+test_the_published_version_is_read_from_the_answer_not_from_a_diagnostic
+test_a_published_version_source_that_says_nothing_is_a_failure_not_a_pass
+test_a_group_that_is_not_an_object_is_named_rather_than_called_invalid_json
