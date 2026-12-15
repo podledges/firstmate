@@ -246,7 +246,7 @@ load_config() {
     quiesce_secs settle_secs \
     stable_secs verify_window_secs verify_poll_secs request_timeout_secs \
     max_secs; do
-    env_name="FM_LIGHT_ALERT_$(printf '%s' "$key" | tr 'a-z' 'A-Z')"
+    env_name="FM_LIGHT_ALERT_$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
     env_value=${!env_name:-}
     [ -n "$env_value" ] || continue
     assign_config "$key" "$env_value"
@@ -545,12 +545,12 @@ apply_captured() {
       [ "${group_signature[$g]}" = "$signature" ] && { found=1; break; }
     done
     if [ "$found" = 0 ]; then
-      group_signature[$g]=$signature
-      group_entities[$g]=
-      group_service[$g]=$service
-      group_data[$g]=$data
+      group_signature[g]=$signature
+      group_entities[g]=
+      group_service[g]=$service
+      group_data[g]=$data
     fi
-    group_entities[$g]="${group_entities[$g]} ${ENTITY_LIST[$i]}"
+    group_entities[g]="${group_entities[$g]} ${ENTITY_LIST[$i]}"
   done
   for ((g = 0; g < ${#group_signature[@]}; g++)); do
     # shellcheck disable=SC2086  # entity ids are validated and carry no spaces
@@ -582,10 +582,10 @@ apply_alert_colour() {
       [ "${group_brightness[$g]}" = "$brightness" ] && { found=1; break; }
     done
     if [ "$found" = 0 ]; then
-      group_brightness[$g]=$brightness
-      group_entities[$g]=
+      group_brightness[g]=$brightness
+      group_entities[g]=
     fi
-    group_entities[$g]="${group_entities[$g]} ${ENTITY_LIST[$i]}"
+    group_entities[g]="${group_entities[g]} ${ENTITY_LIST[$i]}"
   done
   for ((g = 0; g < ${#group_brightness[@]}; g++)); do
     brightness=${group_brightness[$g]}

@@ -212,7 +212,7 @@ load_config() {
     done < "$CONFIG_FILE"
   fi
   for key in $CFG_KEYS; do
-    env_name="FM_LIGHT_ALERT_TICK_$(printf '%s' "$key" | tr 'a-z' 'A-Z')"
+    env_name="FM_LIGHT_ALERT_TICK_$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
     env_value=${!env_name:-}
     [ -z "$env_value" ] || cfg_set "$key" "$env_value"
   done

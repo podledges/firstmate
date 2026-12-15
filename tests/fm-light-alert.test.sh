@@ -223,7 +223,7 @@ test_disabled_and_missing_config_are_quiet() {
 test_missing_token_is_quiet() {
   new_world notoken
   rm -f "$W/token.toml"
-  HOME="$W/nohome" APPDATA= run_pulse "no token"
+  HOME="$W/nohome" APPDATA="" run_pulse "no token"
   expect_code 1 "$RC" "no token is a quiet failure"
   [ ! -s "$FAKE/calls.log" ] || fail "no token means no Home Assistant call"
   pass "light-alert: a missing token fails quietly"
