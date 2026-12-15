@@ -580,6 +580,13 @@ An absent file means `auto`, i.e. default-on on macOS: the alarm exists precisel
 A missing or failing channel logs and falls through to the next, never crashing the daemon.
 See [`wedge-alarm.md`](wedge-alarm.md) for the current channel reference, [`verification/supervision.md`](verification/supervision.md#wedge-alarm-channels) for active evidence, and [`examples/wedge-alarm`](examples/wedge-alarm) for a copyable config.
 
+## Light alert signal (config/light-alert, config/light-alert-conditions)
+
+Two optional local, gitignored files make a lamp pair pulse red when a worker is stuck behind a dialog or the fleet has stalled.
+`config/light-alert` names the lamps, the Home Assistant address, and the pulse timing; `config/light-alert-conditions` switches each condition on and names its event, interval, and thresholds.
+Either file absent means disabled, and every key has an environment override.
+See [`light-alert.md`](light-alert.md) for the contract and the keys' meanings; each script's header owns the exact list.
+
 ## Trace context propagation (config/trace-context / FM_TRACE_CONTEXT)
 
 The optional local, gitignored `config/trace-context` presence flag enables default-off native W3C trace-context propagation.

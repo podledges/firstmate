@@ -6918,6 +6918,82 @@ test_watcher_records_same_hash_for_status_bar_drift() {
 }
 
 
+# The light-alert tick (docs/light-alert.md) is started by the watcher, detached.
+# The watcher must hand it a turn without waiting on it, must start nothing for a
+# home that never configured it, and must stay healthy when the tick is hostile:
+# an alarm that breaks the supervision it is alarming about is worse than none.
+# The watcher finds its helpers beside itself, so each case runs a COPY of the
+# watcher whose fm-light-alert-tick.sh is a stub.
+make_tick_stub() {  # <dir> <stub-body> -> echoes the copy's bin dir
+  local dir=$1 body=$2 stub
+  stub="$dir/stub"
+  mkdir -p "$stub"
+  cp "$ROOT"/bin/*.sh "$stub/"
+  cp "$ROOT"/bin/*.pl "$stub/" 2>/dev/null || true
+  [ ! -d "$ROOT/bin/backends" ] || cp -R "$ROOT/bin/backends" "$stub/backends"
+  printf '#!/usr/bin/env bash\n%s\n' "$body" > "$stub/fm-light-alert-tick.sh"
+  chmod +x "$stub/fm-light-alert-tick.sh"
+  printf '%s' "$stub"
+}
+
+# watch_tick_case <name> <stub-body> [with-config] -> sets TICK_DIR, TICK_STATE,
+# TICK_OUT, TICK_LOG, TICK_PID. watch_bg runs "$WATCH", so it is pointed at the
+# copy for the launch only.
+watch_tick_case() {
+  local name=$1 body=$2 with_config=${3:-1} dir fakebin stub
+  dir=$(make_case "$name"); fakebin="$dir/fakebin"
+  mkdir -p "$dir/config"
+  [ "$with_config" != 1 ] || : > "$dir/config/light-alert-conditions"
+  stub=$(make_tick_stub "$dir" "$body")
+  TICK_DIR=$dir; TICK_STATE="$dir/state"; TICK_OUT="$dir/watch.out"; TICK_LOG="$dir/tick.log"
+  : > "$TICK_LOG"
+  export FM_TICK_PROBE_LOG="$TICK_LOG"
+  local saved=$WATCH
+  WATCH="$stub/fm-watch.sh"
+  watch_bg "$TICK_STATE" "$fakebin" "$TICK_OUT" env FM_CONFIG_OVERRIDE="$dir/config" FM_HOME="$dir"
+  TICK_PID=$!
+  WATCH=$saved
+}
+
+test_watcher_starts_the_light_alert_tick_detached() {
+  local i=0
+  watch_tick_case light-tick-detached "echo \"started \$1\" >> \"\$FM_TICK_PROBE_LOG\"; sleep 6; echo finished >> \"\$FM_TICK_PROBE_LOG\""
+  while [ "$i" -lt 100 ] && ! grep -q '^started tick$' "$TICK_LOG" 2>/dev/null; do
+    kill -0 "$TICK_PID" 2>/dev/null || fail "the watcher exited before it started the tick: $(cat "$TICK_OUT")"
+    sleep 0.1
+    i=$((i + 1))
+  done
+  grep -q '^started tick$' "$TICK_LOG" || { reap "$TICK_PID"; fail "the watcher never started the tick with the tick verb"; }
+  # The tick sleeps for 6s. The watcher's beacon must keep advancing meanwhile,
+  # which proves the poll did not wait for it.
+  wait_poll_cycle "$TICK_STATE" "$TICK_PID" 40 || { reap "$TICK_PID"; fail "the watcher stopped polling while the tick ran"; }
+  ! grep -q '^finished$' "$TICK_LOG" || { reap "$TICK_PID"; fail "the tick finished before a poll cycle completed, so this proves nothing"; }
+  reap "$TICK_PID"
+  unset FM_TICK_PROBE_LOG
+  pass "the watcher hands the light-alert tick a detached turn without waiting on it"
+}
+
+test_watcher_without_light_alert_config_starts_nothing() {
+  watch_tick_case light-tick-absent "echo started >> \"\$FM_TICK_PROBE_LOG\"" 0
+  wait_poll_cycle "$TICK_STATE" "$TICK_PID" 100 || { reap "$TICK_PID"; fail "the watcher did not complete a poll cycle"; }
+  wait_poll_cycle "$TICK_STATE" "$TICK_PID" 100 || { reap "$TICK_PID"; fail "the watcher did not complete a second poll cycle"; }
+  [ ! -s "$TICK_LOG" ] || { reap "$TICK_PID"; fail "a home with no light-alert-conditions config started the tick"; }
+  reap "$TICK_PID"
+  unset FM_TICK_PROBE_LOG
+  pass "a home without light-alert-conditions never starts the tick"
+}
+
+test_hostile_light_alert_tick_does_not_break_the_watcher() {
+  watch_tick_case light-tick-hostile "echo boom >&2; echo ran >> \"\$FM_TICK_PROBE_LOG\"; exit 99"
+  wait_poll_cycle "$TICK_STATE" "$TICK_PID" 100 || { reap "$TICK_PID"; fail "the watcher died while the tick failed: $(cat "$TICK_OUT")"; }
+  wait_poll_cycle "$TICK_STATE" "$TICK_PID" 100 || { reap "$TICK_PID"; fail "the watcher stopped polling after the tick failed: $(cat "$TICK_OUT")"; }
+  [ -s "$TICK_LOG" ] || { reap "$TICK_PID"; fail "the hostile tick was never started"; }
+  ! grep -q boom "$TICK_OUT" || { reap "$TICK_PID"; fail "the tick's stderr reached the watcher's output"; }
+  reap "$TICK_PID"
+  unset FM_TICK_PROBE_LOG
+  pass "a tick that exits non-zero and writes to stderr cannot disturb the watcher"
+}
+
 # CI's stock macOS Bash lane sets FM_TEST_ONLY to run just the bash-3.2
 # churn-deferral regression. The rest of this file is not a 3.2 snapshot suite.
 if [ -n "${FM_TEST_ONLY:-}" ]; then
@@ -7074,3 +7150,6 @@ test_paused_until_wrong_year_is_bounded_by_the_cadence
 test_paused_until_that_passed_is_rechecked_before_the_cadence
 test_status_bar_drift_hash_ignores_idle_footer
 test_watcher_records_same_hash_for_status_bar_drift
+test_watcher_starts_the_light_alert_tick_detached
+test_watcher_without_light_alert_config_starts_nothing
+test_hostile_light_alert_tick_does_not_break_the_watcher

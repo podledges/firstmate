@@ -2599,6 +2599,29 @@ home_summary_refresh_detached() {
   HOME_SUMMARY_PID=$!
 }
 
+# Physical alert conditions (docs/light-alert.md). bin/fm-light-alert-tick.sh owns
+# every decision; this only gives it a detached turn on the watcher's cadence.
+# Detached because a pulse takes tens of seconds and a poll must not wait for the
+# room's lamps, and because a pulse already under way must finish its restore
+# even when this cycle exits on a wake. The tick is a no-op without its config,
+# serializes on its own lock, and can only ever log, so the alarm can never
+# become the thing that breaks supervision.
+LIGHT_ALERT_TICK_PID=
+light_alert_tick_detached() {
+  [ -f "$CONFIG/light-alert-conditions" ] || return 0
+  if [ -n "$LIGHT_ALERT_TICK_PID" ]; then
+    if kill -0 "$LIGHT_ALERT_TICK_PID" 2>/dev/null; then
+      return 0
+    fi
+    wait "$LIGHT_ALERT_TICK_PID" 2>/dev/null || true
+    LIGHT_ALERT_TICK_PID=
+  fi
+  [ "$(age_of "$STATE/.light-alert-tick")" -ge 30 ] || return 0
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-light-alert-tick.sh" tick </dev/null >/dev/null 2>&1 &
+  LIGHT_ALERT_TICK_PID=$!
+}
+
 RECONCILE_REQUEST_PID=
 reconcile_requests_pending() {
   local request
@@ -3047,6 +3070,8 @@ while :; do
   if [ "$(age_of "$STATE/home-summary.json")" -ge "$HOME_SUMMARY_INTERVAL" ]; then
     home_summary_refresh_detached
   fi
+
+  light_alert_tick_detached
 
   # Bearings publishes reconcile asks as local one-shot request files and
   # returns before any mate delivery. Supervision owns their later delivery;
