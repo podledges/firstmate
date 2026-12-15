@@ -47,7 +47,8 @@
 # Classifier-only sources (never written into a record):
 #   endpoint-gone, herdr-native, grok-regex, rovo-regex, agy-regex, muse-session-log,
 #   cursor-transcript, missing, malformed, gen-mismatch, source-mismatch,
-#   kimi-unverified, codex-unverified, capture-failed, no-target, launch-prompt
+#   kimi-unverified, codex-unverified, capture-failed, no-target, launch-prompt,
+#   approval-prompt
 #
 # Classification (fm_busy_classify): busy | idle | unknown | dead, always
 # with the producing source as the second token. Precedence:
@@ -65,7 +66,10 @@
 #      advanced past fm-spawn (any real hook event) is NEVER reclassified
 #      this way, however its rendered tail looks, so a genuinely working turn
 #      keeps its ordinary busy verdict and the general BUSY_TURN_MAX_SECS
-#      bound is unchanged.
+#      bound is unchanged. Separately, a busy Claude record with a captured
+#      tail showing the recognized tool-approval dialog
+#      (fm_busy_approval_prompt_parked) classifies unknown approval-prompt,
+#      because the turn is waiting on a human and fires no hook.
 #   4. no record at all: herdr's native busy verdict is trusted as busy
 #      (generation state is sufficient for busy, not for idle), then the
 #      muse session-log and cursor transcript pull sources, then the
