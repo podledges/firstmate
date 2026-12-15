@@ -266,8 +266,8 @@ idle_world() {  # <name>
   printf '## In flight\n- [ ] w1 - one (repo: x) (kind: ship)\n- [ ] w2 - two (repo: x) (kind: ship)\n\n## Queued\n- [ ] q1 - queued (repo: x)\n' > "$W/data/backlog.md"
 }
 
-age_progress() { printf '%s\n' "$(( $(date +%s) - $1 ))" > "$W/state/.light-alert-progress"; }
 age_scan() { [ ! -e "$W/state/.light-alert-idle-scan" ] || fm_touch_epoch "$(( $(date +%s) - ${1:-600} ))" "$W/state/.light-alert-idle-scan"; }
+age_progress() { printf '%s\n' "$(( $(date +%s) - $1 ))" > "$W/state/.light-alert-progress"; age_scan; }
 
 test_idle_first_tick_only_starts_the_clock() {
   idle_world idleclock
@@ -450,6 +450,29 @@ test_idle_off_due_scan_is_rate_limited() {
   pass "light-alert-tick: the off-due fleet scan runs at most once per floor"
 }
 
+test_idle_due_scan_is_rate_limited() {
+  idle_world idleduerate
+  add_task w1 "$EMPTY_PANE" 5000
+  echo 'state: blocked · source: status-log · stuck' > "$W/crew/w1"
+  tick
+  age_progress 120
+  : > "$W/crew-calls"
+  cat > "$W/fake/crew-state" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "${FM_FAKE_CREW_CALLS:?}"
+cat "${FM_FAKE_CREW_DIR:?}/$1"
+SH
+  export FM_FAKE_CREW_CALLS="$W/crew-calls"
+  tick
+  assert_equals 1 "$(pulses)" "a due tick past the floor scans and fires"
+  rm -f "$W/state/.light-alert-last-fleet-idle"
+  : > "$W/crew-calls"
+  tick
+  assert_equals 0 "$(wc -l < "$W/crew-calls" | tr -d ' ')" "a due tick inside the floor does not call crew-state"
+  assert_equals 1 "$(pulses)" "and fires nothing"
+  pass "light-alert-tick: a due fleet-idle tick inside the scan floor does not read crew state"
+}
+
 test_dialog_pane_fires_and_names_the_worker
 test_dialog_with_an_unproven_composer_still_fires
 test_open_decision_never_fires
@@ -476,3 +499,4 @@ test_idle_clock_does_not_go_stale_while_nothing_is_stalled
 test_idle_clock_restarts_after_being_disabled
 test_idle_wedged_busy_pane_is_stalled
 test_idle_off_due_scan_is_rate_limited
+test_idle_due_scan_is_rate_limited

@@ -49,7 +49,7 @@ An ordinary open decision never counts: a worker parked on a question sits at an
 `fleet-idle` fires when work is outstanding but nobody is doing it.
 Useful work is a worker whose current state reads `working` from a running pipeline step, or from a busy harness whose pane has changed within `fleet_idle_window_secs`.
 The fleet is idle when none has progressed for that window and at least one in-flight backlog item has a worker whose state is blocked, failed, or unknown, or reads busy from the pane alone with a pane unchanged for that window (a wedged harness).
-Between fires the progress clock is refreshed at most once every 300 seconds, so the crew-state reader is not run on every tick.
+The fleet is scanned at most once every 300 seconds, due or not, so the crew-state reader is not run on every tick; a fire can therefore land up to 300 seconds after the interval elapses. Between fires the same scan keeps the progress clock current.
 Parked decisions, declared waits, finished workers, leftover records, and an empty fleet are not idle; `fleet_idle_count_decisions=1` opts parked decisions in.
 
 Each event fires at most once per interval however many workers match, naming how many, and stops the moment its condition clears.

@@ -78,8 +78,9 @@
 # <event>_interval_secs have passed since it last fired, so three stuck workers
 # are one pulse per interval, naming how many. It stops the moment the
 # condition clears: a condition only fires when due, and a due condition that
-# does not hold fires nothing. fleet_idle alone is also read off-due, at most
-# once per IDLE_SCAN_FLOOR_SECS, to keep its progress clock current. The last-fired time is durable
+# does not hold fires nothing. fleet_idle alone is also read off-due to keep its
+# progress clock current, and every fleet_idle scan runs at most once per
+# IDLE_SCAN_FLOOR_SECS. The last-fired time is durable
 # (state/.light-alert-last-<event>), so a watcher restart keeps the cadence.
 #
 # FAILURE POSTURE: this runs beside fleet supervision and must never harm it. It
@@ -472,8 +473,9 @@ condition_reason() {  # <name> <event>
 
 # Evaluate one condition only when its event is DUE, so a condition that fired a
 # minute ago is not re-read until the interval has passed. The one exception is
-# fleet_idle's progress clock, which is refreshed off-due at most once per
-# IDLE_SCAN_FLOOR_SECS so it does not go stale between fires. Not due and not
+# fleet_idle's progress clock, which is refreshed off-due so it does not go
+# stale between fires. Every fleet_idle scan, due or not, runs at most once per
+# IDLE_SCAN_FLOOR_SECS. Not due and not
 # holding are both silent, which is what makes the signal stop on its own.
 run_condition() {  # <name>
   local name=$1 event interval now last reason scanned
@@ -487,17 +489,15 @@ run_condition() {  # <name>
   [ "$interval" -gt 0 ] || interval=1200
   now=$(now_epoch)
   last=$(last_fired "$event")
+  if [ "$name" = fleet_idle ]; then
+    scanned=$(file_mtime "$IDLE_SCAN_MARK") || scanned=0
+    [ $(( now - scanned )) -ge "$IDLE_SCAN_FLOOR_SECS" ] || return 0
+    : > "$IDLE_SCAN_MARK" 2>/dev/null || true
+  fi
   if [ "$now" -lt $(( last + interval )) ]; then
-    if [ "$name" = fleet_idle ]; then
-      scanned=$(file_mtime "$IDLE_SCAN_MARK") || scanned=0
-      if [ $(( now - scanned )) -ge "$IDLE_SCAN_FLOOR_SECS" ]; then
-        : > "$IDLE_SCAN_MARK" 2>/dev/null || true
-        cond_fleet_idle || true
-      fi
-    fi
+    [ "$name" != fleet_idle ] || cond_fleet_idle || true
     return 0
   fi
-  [ "$name" != fleet_idle ] || : > "$IDLE_SCAN_MARK" 2>/dev/null || true
   "cond_$name" || return 0
   reason=$(condition_reason "$name" "$event")
   # Stamp before pulsing: a pulse takes tens of seconds, and a failed one must
