@@ -1,0 +1,40 @@
+installed: fm-tool-update-scan.timer at 09:00 daily
+installed: fm-tool-update-scan-herdr.path watching /tmp/x/herdr.sock
+rc=0
+== /tmp/tmp.9b5huOJeL6/units/fm-tool-update-scan-herdr.path
+[Unit]
+Description=Firstmate watched tool update scan, when the herdr server starts
+
+[Path]
+PathExists=/tmp/x/herdr.sock
+Unit=fm-tool-update-scan.service
+
+[Install]
+WantedBy=paths.target
+== /tmp/tmp.9b5huOJeL6/units/fm-tool-update-scan.service
+[Unit]
+Description=Firstmate watched tool update scan
+
+[Service]
+Type=oneshot
+Environment="FM_HOME=/tmp/tmp.9b5huOJeL6/home"
+Environment="PATH=/tmp/tmp.9b5huOJeL6/bin:~/.pi/agent/bin:~/.npm-global/bin:~/github/podledges/PodleDoubleO/home/podles/bin:~/fleet/PodleShells/config:/run/wrappers/bin:~/.local/bin:~/go/bin:~/.cargo/bin:~/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin:~/.nix-profile/bin:/nix/profile/bin:~/.local/state/nix/profile/bin:/etc/profiles/per-user/podles/bin:/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin"
+ExecStart={run-worktree}/bin/fm-tool-group.sh scan
+== /tmp/tmp.9b5huOJeL6/units/fm-tool-update-scan.timer
+[Unit]
+Description=Firstmate watched tool update scan, daily
+
+[Timer]
+OnCalendar=*-*-* 09:00:00
+Persistent=true
+AccuracySec=1min
+Unit=fm-tool-update-scan.service
+
+[Install]
+WantedBy=timers.target
+systemctl --user daemon-reload
+systemctl --user enable --now fm-tool-update-scan.timer
+systemctl --user enable --now fm-tool-update-scan-herdr.path
+fm-tool-update-scan.timer declared, installed, 
+fm-tool-update-scan-herdr.path declared, installed, 
+removed: the watched tool scan triggers

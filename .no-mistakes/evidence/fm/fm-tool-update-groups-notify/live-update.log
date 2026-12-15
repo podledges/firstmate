@@ -1,0 +1,36 @@
+### update nixOS (no prompts, </dev/null)
+updating group nixOS
+  herdr skipped: no update mechanism is configured, so there is nothing safe to run
+  pi 1.0.0 -> 2.0.0
+  claude-code 1.0.0 -> 2.0.0
+  omniroute 1.0.0 -> 2.0.0
+group nixOS is up to date, 1 skipped
+rc=0
+updated pi
+updated claude
+updated omniroute
+### rename group nixOS -> homebase: one edit, no code change
+homebase
+fm-tool-group: no group named nixOS in /tmp/tmp.9b5huOJeL6/home/config/watched-tools.json
+old name rc=1
+### add new tool: one JSON entry
+  omniroute (update: upd omniroute)
+  newt (update: upd newt)
+### failure isolation + firstmate refusal
+updating group homebase
+  herdr skipped: no update mechanism is configured, so there is nothing safe to run
+  pi failed: its update command exited 1
+  claude-code 1.0.0 -> 2.0.0
+  omniroute 1.0.0 -> 2.0.0
+  newt 1.0 -> 3.0
+  fmself refused: firstmate updates itself through /updatefirstmate, not this command
+2 of group homebase needed attention, 1 skipped
+rc=1
+updated claude
+updated omniroute
+updated claude
+updated omniroute
+updated newt
+### bad bound
+fm-tool-group: FM_TOOL_UPDATE_RUN_SECS must be a whole number of seconds above zero
+rc=2

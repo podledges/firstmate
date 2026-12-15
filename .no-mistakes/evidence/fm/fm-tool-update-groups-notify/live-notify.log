@@ -1,0 +1,12 @@
+### run1: group behind -> toast
+tool updates: herdr update available: 2.0.0 is published and 1.0.0 is installed; pi update available: 2.0.0 is published and 1.10.0 is installed; pi update not in effect: PATH resolves 1.0.0 at /tmp/tmp.9b5huOJeL6/bin/pi but 1.10.0 is installed at ~/.npm-global/bin/pi; claude-code update not in effect: PATH resolves 1.0.0 at /tmp/tmp.9b5huOJeL6/bin/claude but 2.1.223 is installed at /etc/profiles/per-user/podles/bin/claude; omniroute update available: 2.0.0 is published and 1.0.0 is installed
+nixOS updates available behind: claude-code herdr omniroute pi
+### run2 immediately: same behind set within 24h -> no new toast
+1
+### run3 after interval (NOTIFY_INTERVAL=1, 24h elapsed analog) -> repeat toast
+2
+### failing toast is not recorded as delivered
+notify record:
+cat: /tmp/tmp.9b5huOJeL6/home/state/.tool-updates-notify: No such file or directory
+### next sweep with working toast retries
+3
