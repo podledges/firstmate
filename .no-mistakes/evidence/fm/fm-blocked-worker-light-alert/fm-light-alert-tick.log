@@ -1,0 +1,31 @@
+ok - light-alert-tick: a pane frozen behind a dialog fires pane-blocked
+ok - light-alert-tick: a dialog whose composer reads unproven still fires
+ok - light-alert-tick: an ordinary open decision never pulses the lamps
+ok - light-alert-tick: a typed-but-unsent draft is not mistaken for a dialog
+ok - light-alert-tick: a pane that is still changing is not stuck
+ok - light-alert-tick: a dead endpoint does not fire
+ok - light-alert-tick: three stuck workers are one pulse naming three
+ok - light-alert-tick: the interval is honoured over cycles and it stops when the condition clears
+ok - light-alert-tick: the cadence survives a process restart
+ok - light-alert-tick: the event name, enabled flag and interval are configuration
+ok - light-alert-tick: an absent config disables every condition
+ok - light-alert-tick: a failing pulse is contained and not retried every tick
+ok - light-alert-tick: status reports without pulsing or stamping
+ok - light-alert-tick: fleet-idle starts its clock on the first tick and never fires on history
+ok - light-alert-tick: a stalled in-flight worker with no progress fires fleet-idle
+ok - light-alert-tick: a worker with a running pipeline step is progress
+ok - light-alert-tick: a busy-but-frozen pane is not counted as progress
+ok - light-alert-tick: a busy worker with a moving pane is progress
+ok - light-alert-tick: a parked decision is not a stalled worker unless configured
+ok - light-alert-tick: a leftover record and an empty fleet are not idle
+ok - light-alert-tick: paused and done workers are not stalled
+ok - light-alert-tick: progress between fires is not lost to the due check
+ok - light-alert-tick: the idle window starts when the first stalled worker appears
+ok - light-alert-tick: re-enabling fleet-idle restarts its clock
+ok - light-alert-tick: a busy worker with a pane frozen past the window is stalled
+ok - light-alert-tick: the off-due fleet scan runs at most once per floor
+ok - light-alert-tick: a due fleet-idle tick inside the scan floor does not read crew state
+
+real	0m45.314s
+user	0m6.583s
+sys	0m2.273s

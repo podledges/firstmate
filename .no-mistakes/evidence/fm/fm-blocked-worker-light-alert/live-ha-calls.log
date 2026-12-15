@@ -1,0 +1,30 @@
+1797321545.52 POST /api/services/homeassistant/update_entity {"entity_id": ["light.a", "light.b"]}
+1797321545.52 GET /api/states/light.a auth=yes
+1797321545.53 GET /api/states/light.b auth=yes
+1797321545.55 POST /api/services/scene/create {"scene_id": "fm_light_alert_restore", "snapshot_entities": ["light.a", "light.b"]}
+1797321545.56 POST /api/services/light/turn_on {"entity_id": ["light.a", "light.b"], "rgb_color": [255, 0, 0], "brightness": 120}
+1797321545.98 POST /api/services/light/turn_on {"brightness": 120, "hs_color": [210, 60], "entity_id": ["light.a", "light.b"]}
+1797321546.39 POST /api/services/light/turn_on {"entity_id": ["light.a", "light.b"], "rgb_color": [255, 0, 0], "brightness": 120}
+1797321546.81 POST /api/services/light/turn_on {"brightness": 120, "hs_color": [210, 60], "entity_id": ["light.a", "light.b"]}
+1797321547.23 POST /api/services/light/turn_on {"entity_id": ["light.a", "light.b"], "rgb_color": [255, 0, 0], "brightness": 120}
+1797321547.65 POST /api/services/light/turn_on {"brightness": 120, "hs_color": [210, 60], "entity_id": ["light.a", "light.b"]}
+1797321548.06 POST /api/services/light/turn_on {"entity_id": ["light.a", "light.b"], "rgb_color": [255, 0, 0], "brightness": 120}
+1797321548.48 POST /api/services/light/turn_on {"brightness": 120, "hs_color": [210, 60], "entity_id": ["light.a", "light.b"]}
+1797321548.90 POST /api/services/light/turn_on {"entity_id": ["light.a", "light.b"], "rgb_color": [255, 0, 0], "brightness": 120}
+1797321549.31 POST /api/services/light/turn_on {"brightness": 120, "hs_color": [210, 60], "entity_id": ["light.a", "light.b"]}
+1797321549.73 POST /api/services/light/turn_on {"entity_id": ["light.a", "light.b"], "rgb_color": [255, 0, 0], "brightness": 120}
+1797321550.15 POST /api/services/light/turn_on {"brightness": 120, "hs_color": [210, 60], "entity_id": ["light.a", "light.b"]}
+1797321553.16 POST /api/services/scene/turn_on {"entity_id": "scene.fm_light_alert_restore"}
+1797321554.17 POST /api/services/homeassistant/update_entity {"entity_id": ["light.a", "light.b"]}
+1797321554.17 GET /api/states/light.a auth=yes
+1797321554.19 GET /api/states/light.b auth=yes
+1797321555.20 GET /api/states/light.a auth=yes
+1797321555.21 GET /api/states/light.b auth=yes
+1797321556.22 GET /api/states/light.a auth=yes
+1797321556.24 GET /api/states/light.b auth=yes
+1797321557.25 GET /api/states/light.a auth=yes
+1797321557.26 GET /api/states/light.b auth=yes
+1797321558.27 GET /api/states/light.a auth=yes
+1797321558.29 GET /api/states/light.b auth=yes
+1797321559.30 GET /api/states/light.a auth=yes
+1797321559.31 GET /api/states/light.b auth=yes

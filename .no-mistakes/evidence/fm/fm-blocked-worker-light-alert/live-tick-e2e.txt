@@ -1,0 +1,13 @@
+== tick 1 (dialog frozen 120s > dwell 60s)
+== status
+config: /tmp/tmp.8uHfpd9s0A/w/config/light-alert-conditions
+pane_blocked: enabled=yes event=pane-blocked interval=600s last_fired=14s ago
+  holds now: yes, 1 (w1)
+fleet_idle: enabled=no event=fleet-idle interval=1200s last_fired=never
+== tick 2 (within 600s interval: expect no second pulse)
+== log
+2026-12-15T07:59:05Z info fm-light-alert-tick: pane_blocked: w1 frozen 120s, selection-dialog
+2026-12-15T07:59:05Z info fm-light-alert-tick: firing pane-blocked: pane-blocked: 1 worker(s) stuck behind a dialog only the captain can answer (w1)
+2026-12-15T07:59:05Z info fm-light-alert: alerting: pane-blocked: 1 worker(s) stuck behind a dialog only the captain can answer (w1)
+2026-12-15T07:59:19Z info fm-light-alert: restored and verified after 1 attempt(s)
+== typed draft (not a dialog) on another worker, fresh world state

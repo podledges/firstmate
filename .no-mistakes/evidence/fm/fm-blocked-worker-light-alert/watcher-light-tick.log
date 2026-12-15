@@ -1,0 +1,23 @@
+ok - attended/plain: healthy Lavish wait is bounded and poll follows pane progress
+ok - attended/plain: healthy Lavish wait is bounded and session follows pane progress
+ok - attended/plain: healthy Lavish wait is bounded and idle-poll follows pane progress
+ok - attended/plain: healthy Lavish wait is bounded and feedback follows pane progress
+ok - attended/plain: healthy Lavish wait is bounded and early-poll follows pane progress
+ok - afk/plain: healthy Lavish wait is bounded and poll follows pane progress
+ok - afk/plain: healthy Lavish wait is bounded and session follows pane progress
+ok - afk/plain: healthy Lavish wait is bounded and idle-poll follows pane progress
+ok - afk/plain: healthy Lavish wait is bounded and feedback follows pane progress
+ok - afk/plain: healthy Lavish wait is bounded and early-poll follows pane progress
+ok - attended-paused/plain: healthy Lavish wait is bounded and poll follows pane progress
+ok - attended-paused/plain: healthy Lavish wait is bounded and session follows pane progress
+ok - attended-paused/plain: healthy Lavish wait is bounded and idle-poll follows pane progress
+ok - attended-paused/plain: healthy Lavish wait is bounded and feedback follows pane progress
+ok - attended-paused/plain: healthy Lavish wait is bounded and early-poll follows pane progress
+ok - afk-paused/plain: healthy Lavish wait is bounded and poll follows pane progress
+ok - afk-paused/plain: healthy Lavish wait is bounded and session follows pane progress
+ok - afk-paused/plain: healthy Lavish wait is bounded and idle-poll follows pane progress
+ok - afk-paused/plain: healthy Lavish wait is bounded and feedback follows pane progress
+ok - afk-paused/plain: healthy Lavish wait is bounded and early-poll follows pane progress
+ok - the watcher hands the light-alert tick a detached turn without waiting on it
+ok - a home without light-alert-conditions never starts the tick
+ok - a tick that exits non-zero and writes to stderr cannot disturb the watcher

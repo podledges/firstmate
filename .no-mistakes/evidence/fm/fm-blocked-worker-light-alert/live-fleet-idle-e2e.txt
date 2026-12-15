@@ -1,0 +1,15 @@
+== tick0 seeds progress clock
+(clock aged 300s > window 60s; scan mark aged past 300s floor)
+== tick 1 (dialog frozen 120s > dwell 60s)
+== status
+config: /tmp/tmp.8uHfpd9s0A/w/config/light-alert-conditions
+pane_blocked: enabled=no event=pane-blocked interval=600s last_fired=never
+fleet_idle: enabled=yes event=fleet-idle interval=600s last_fired=14s ago
+  holds now: yes, 1 (w1)
+== tick 2 (within 600s interval: expect no second pulse)
+== log
+2026-12-15T08:00:14Z info fm-light-alert-tick: firing fleet-idle: fleet-idle: no useful work under way, 1 stalled worker(s) (w1)
+2026-12-15T08:00:14Z info fm-light-alert: alerting: fleet-idle: no useful work under way, 1 stalled worker(s) (w1)
+2026-12-15T08:00:28Z info fm-light-alert: restored and verified after 1 attempt(s)
+== crew-state
+state: unknown · source: pane · harness state unavailable (unknown missing)

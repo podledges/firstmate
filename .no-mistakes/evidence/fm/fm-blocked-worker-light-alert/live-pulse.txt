@@ -1,0 +1,15 @@
+enabled: yes
+config: /tmp/tmp.8uHfpd9s0A/config/light-alert
+base_url: http://127.0.0.1:18765
+entities: light.a,light.b
+token_source: /tmp/tmp.8uHfpd9s0A/tok.toml
+duration_secs: 5
+pulse_interval_secs: 0.4
+alert_rgb: 255,0,0
+log: /tmp/tmp.8uHfpd9s0A/state/light-alert.log
+reachable: yes
+usage: fm-light-alert.sh pulse <reason> | status
+pulse rc=3 dur=
+{"entity_id": "light.a", "state": "on", "attributes": {"brightness": 120, "hs_color": [210, 60], "color_mode": "hs"}, "last_reported": "2026-12-15T07:58:27.162729+00:00"}bin/fm-light-alert.sh: line 208: /tmp/tmp.8uHfpd9s0A/state/light-alert.log: No such file or directory
+pulse rc=0 dur=14s
+{"entity_id": "light.a", "state": "on", "attributes": {"brightness": 120, "hs_color": [210, 60], "color_mode": "hs"}, "last_reported": "2026-12-15T07:58:41.327176+00:00"}

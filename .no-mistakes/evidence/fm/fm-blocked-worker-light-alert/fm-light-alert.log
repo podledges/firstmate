@@ -1,0 +1,18 @@
+ok - light-alert: a pulse sends the alert colour and restores the captured appearance
+ok - light-alert: the reason is an argument, not a constant
+ok - light-alert: a lamp the captain had turned off is restored off
+ok - light-alert: a reading that never moved is never a confirmed restore
+ok - light-alert: a lamp that cannot be put back is retried and then reported loudly
+ok - light-alert: a later attempt adds direct per-lamp restore calls
+ok - light-alert: unreachable Home Assistant fails quietly
+ok - light-alert: a disabled or absent config never reaches for the lamps
+ok - light-alert: a missing token fails quietly
+ok - light-alert: the token is never written to a log or wake
+ok - light-alert: the pulse stops at its command budget however short the interval
+ok - light-alert: a pulse told to stop sends a restore before it exits
+ok - light-alert: status reports reachability and never the token
+ok - light-alert: usage errors exit 3
+
+real	0m51.072s
+user	0m5.941s
+sys	0m1.823s
