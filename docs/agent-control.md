@@ -66,6 +66,9 @@ Ordinary task text is already durable in the steering inbox and defers only its 
 `dismiss-prompt` is an explicit exception to the empty-composer precondition, not a fallback that another verb can invoke.
 It requires a live agent, an affirmatively unfocused pane, and a recognized active approval dialog with a visible cancel affordance.
 It never selects an option, sends text, retries with another key, or grants permission.
+On verified success, for a Claude task with a busy sidecar, it records `idle`/`fm-interrupt` exactly as `fm-send.sh --key Escape` does, because a declined tool call fires no Stop hook; it writes nothing on any refusal or failed verification.
+Only the one measured dialog shape is recognized.
+Other shapes, for example two-option Bash prompts and file-edit dialogs, are unmeasured and refused, and they still need a human keypress.
 The [live verification](verification/runtime-backends.md#claude-tool-approval-on-flagless-resume) exercises both refusal and cancellation.
 
 `exit` also refuses, naming the dialog as `blocked on a prompt`, when the screen shows a recognised dialog that a further Enter would answer, whether the dialog was open before the exit command was typed or the submitting Enter opened it; it sends no Escape and chooses no option, so closing the dialog is left to the operator.

@@ -1260,12 +1260,25 @@ test_focus_and_composer_preconditions_refuse_every_control_verb() {
 # recover the worker. dismiss-prompt is the one narrow way out, and what makes
 # it safe is everything it still refuses to do.
 
+busy_verdict() {  # <case-dir> <id>
+  ( . "$ROOT/bin/fm-busy-lib.sh"; fm_busy_classify tmux fake:win claude "$2" "$1/home/state" )
+}
+
+arm_busy_claude() {  # <case-dir> <id>
+  local gen
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$1/home/state" "$2")
+  printf 'busy_gen=%s\n' "$gen" >> "$1/home/state/$2.meta"
+}
+
 test_dismiss_prompt_cancels_a_recognised_dialog_with_one_cancel_key() {
   local dir out rc
   dir=$(new_case dismiss-ok)
   add_task "$dir" d1 claude
   alive_as "$dir" claude
   park_on_approval_dialog "$dir"
+  arm_busy_claude "$dir" d1
+  case "$(busy_verdict "$dir" d1)" in busy*) : ;; *) false ;; esac \
+    || fail "setup: the armed worker should read busy, got: $(busy_verdict "$dir" d1)"
 
   out=$(run_control "$dir" d1 dismiss-prompt); rc=$?
 
@@ -1278,14 +1291,18 @@ test_dismiss_prompt_cancels_a_recognised_dialog_with_one_cancel_key() {
     "dismiss-prompt must never submit an Enter into a dialog"
   [ ! -s "$dir/fake/literal" ] \
     || fail "dismiss-prompt must never type text: $(literals "$dir")"
-  pass "fm-control dismiss-prompt: one cancel key clears a recognised dialog, with no Enter and no typed text"
+  [ "$(busy_verdict "$dir" d1)" = "idle fm-interrupt" ] \
+    || fail "a verified dismissal must leave the worker classifying idle, got: $(busy_verdict "$dir" d1)"
+  pass "fm-control dismiss-prompt: one cancel key clears a recognised dialog, with no Enter and no typed text, and the busy record reads idle"
 }
 
 test_dismiss_prompt_refuses_a_pane_that_is_not_a_recognised_prompt() {
-  local dir out rc
+  local dir out rc before
   dir=$(new_case dismiss-draft)
   add_task "$dir" d2 claude
   alive_as "$dir" claude
+  arm_busy_claude "$dir" d2
+  before=$(cat "$dir/home/state/d2.busy-state")
   # The captain's own half-typed line: a pending composer, but no dialog.
   printf '╭──────────────╮\n│ captain draft │\n╰──────────────╯\n' > "$dir/fake/pane"
 
@@ -1297,6 +1314,8 @@ test_dismiss_prompt_refuses_a_pane_that_is_not_a_recognised_prompt() {
   [ -z "$(keys_sent "$dir")" ] \
     || fail "dismiss-prompt sent keys into an unrecognised surface: $(keys_sent "$dir")"
   [ ! -s "$dir/fake/literal" ] || fail "dismiss-prompt typed text into an unrecognised surface"
+  [ "$(cat "$dir/home/state/d2.busy-state")" = "$before" ] \
+    || fail "a refused dismissal must not touch the busy record"
   pass "fm-control dismiss-prompt: a pending composer that is not a recognised dialog is refused untouched"
 }
 
@@ -1320,11 +1339,13 @@ test_dismiss_prompt_refuses_stale_dialog_and_stopped_agent() {
 }
 
 test_dismiss_prompt_refuses_a_focused_pane() {
-  local dir out rc
+  local dir out rc before
   dir=$(new_case dismiss-focused)
   add_task "$dir" d3 claude
   alive_as "$dir" claude
   park_on_approval_dialog "$dir"
+  arm_busy_claude "$dir" d3
+  before=$(cat "$dir/home/state/d3.busy-state")
 
   out=$(FM_FAKE_FOCUSED=1 run_control "$dir" d3 dismiss-prompt); rc=$?
 
@@ -1332,6 +1353,8 @@ test_dismiss_prompt_refuses_a_focused_pane() {
   assert_contains "$out" "focus" "the refusal should name the focus state it read"
   [ -z "$(keys_sent "$dir")" ] \
     || fail "dismiss-prompt sent keys into a focused pane: $(keys_sent "$dir")"
+  [ "$(cat "$dir/home/state/d3.busy-state")" = "$before" ] \
+    || fail "a refused dismissal must not touch the busy record"
   pass "fm-control dismiss-prompt: a focused pane keeps the shared guard and is refused"
 }
 
@@ -1355,11 +1378,13 @@ test_dismiss_prompt_refuses_a_harness_with_no_verified_cancel_key() {
 }
 
 test_dismiss_prompt_reports_a_dialog_that_survives_the_cancel_key() {
-  local dir out rc
+  local dir out rc before
   dir=$(new_case dismiss-sticky)
   add_task "$dir" d5 claude
   alive_as "$dir" claude
   park_on_approval_dialog "$dir"
+  arm_busy_claude "$dir" d5
+  before=$(cat "$dir/home/state/d5.busy-state")
 
   out=$(FM_FAKE_DIALOG_STICKY=1 run_control "$dir" d5 dismiss-prompt); rc=$?
 
@@ -1370,6 +1395,8 @@ test_dismiss_prompt_reports_a_dialog_that_survives_the_cancel_key() {
     || fail "a failed dismissal must still have sent exactly one cancel key, got: $(keys_sent "$dir")"
   assert_no_grep '^Enter$' "$dir/fake/keys" \
     "a failed dismissal must never escalate to Enter"
+  [ "$(cat "$dir/home/state/d5.busy-state")" = "$before" ] \
+    || fail "a failed dismissal must not touch the busy record"
   pass "fm-control dismiss-prompt: a prompt that survives one cancel key is reported honestly, never retried into a selection"
 }
 
