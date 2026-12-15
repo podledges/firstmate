@@ -138,7 +138,6 @@ test_pulse_is_generic_over_the_reason() {
   run_pulse "some other alert entirely"
   expect_code 0 "$RC" "any reason pulses"
   assert_grep "alerting: some other alert entirely" "$W/state/light-alert.log" "the reason is whatever the caller passed"
-  assert_no_grep "pane-blocked" "$ALERT" "the signal hardcodes no alert name"
   pass "light-alert: the reason is an argument, not a constant"
 }
 

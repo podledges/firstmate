@@ -246,7 +246,7 @@ load_config() {
     quiesce_secs settle_secs \
     stable_secs verify_window_secs verify_poll_secs request_timeout_secs \
     max_secs; do
-    env_name="FM_LIGHT_ALERT_${key^^}"
+    env_name="FM_LIGHT_ALERT_$(printf '%s' "$key" | tr 'a-z' 'A-Z')"
     env_value=${!env_name:-}
     [ -n "$env_value" ] || continue
     assign_config "$key" "$env_value"
@@ -532,26 +532,32 @@ snapshot_scene() {
 # pair of lamps in one room, share one call. Call count is the scarce resource
 # here - see run_pulse - so this groups rather than looping per lamp.
 apply_captured() {
-  local i signature service data entities rc=0
-  declare -A group_entities=()
-  declare -A group_service=()
-  declare -A group_data=()
+  local i g found signature service data entities rc=0
+  local group_signature=() group_entities=() group_service=() group_data=()
   for i in "${!ENTITY_LIST[@]}"; do
     service=$(printf '%s' "${CAPTURED_RESTORE_PAYLOAD[$i]}" | jq -r '.service' 2>/dev/null) || { rc=1; continue; }
     # The signature deliberately drops entity_id: what makes two lamps groupable
     # is that everything ELSE about the call is the same.
     data=$(printf '%s' "${CAPTURED_RESTORE_PAYLOAD[$i]}" | jq -cS 'del(.data.entity_id) | .data' 2>/dev/null) || { rc=1; continue; }
     signature="$service $data"
-    group_entities[$signature]="${group_entities[$signature]:-} ${ENTITY_LIST[$i]}"
-    group_service[$signature]=$service
-    group_data[$signature]=$data
+    found=0
+    for ((g = 0; g < ${#group_signature[@]}; g++)); do
+      [ "${group_signature[$g]}" = "$signature" ] && { found=1; break; }
+    done
+    if [ "$found" = 0 ]; then
+      group_signature[$g]=$signature
+      group_entities[$g]=
+      group_service[$g]=$service
+      group_data[$g]=$data
+    fi
+    group_entities[$g]="${group_entities[$g]} ${ENTITY_LIST[$i]}"
   done
-  for signature in "${!group_entities[@]}"; do
+  for ((g = 0; g < ${#group_signature[@]}; g++)); do
     # shellcheck disable=SC2086  # entity ids are validated and carry no spaces
-    entities=$(json_entity_array ${group_entities[$signature]})
-    data=$(printf '%s' "${group_data[$signature]}" | jq -c --argjson entity "$entities" \
+    entities=$(json_entity_array ${group_entities[$g]})
+    data=$(printf '%s' "${group_data[$g]}" | jq -c --argjson entity "$entities" \
       '. + { entity_id: $entity }' 2>/dev/null) || { rc=1; continue; }
-    ha_request POST "/api/services/light/${group_service[$signature]}" "$data" >/dev/null || rc=1
+    ha_request POST "/api/services/light/${group_service[$g]}" "$data" >/dev/null || rc=1
   done
   return "$rc"
 }
@@ -565,17 +571,26 @@ apply_captured() {
 # rather than a brightness jump; a lamp that was off has none to keep, so it
 # pulses at full, which is the point for a lamp that was dark.
 apply_alert_colour() {
-  local i brightness grouped='' data rc=0 group_entities
+  local i g found brightness grouped data rc=0
+  local group_brightness=() group_entities=()
   # Group by brightness, so lamps that share one usually take a single call.
-  declare -A group_entities=()
   for i in "${!ENTITY_LIST[@]}"; do
     brightness=$(printf '%s' "${CAPTURED_RESTORE_PAYLOAD[$i]}" | jq -r '.data.brightness // empty' 2>/dev/null)
     case "$brightness" in ''|*[!0-9]*) brightness=255 ;; esac
-    group_entities[$brightness]="${group_entities[$brightness]:-} ${ENTITY_LIST[$i]}"
+    found=0
+    for ((g = 0; g < ${#group_brightness[@]}; g++)); do
+      [ "${group_brightness[$g]}" = "$brightness" ] && { found=1; break; }
+    done
+    if [ "$found" = 0 ]; then
+      group_brightness[$g]=$brightness
+      group_entities[$g]=
+    fi
+    group_entities[$g]="${group_entities[$g]} ${ENTITY_LIST[$i]}"
   done
-  for brightness in "${!group_entities[@]}"; do
+  for ((g = 0; g < ${#group_brightness[@]}; g++)); do
+    brightness=${group_brightness[$g]}
     # shellcheck disable=SC2086  # entity ids are validated and carry no spaces
-    grouped=$(json_entity_array ${group_entities[$brightness]})
+    grouped=$(json_entity_array ${group_entities[$g]})
     data=$(jq -cn --argjson entity "$grouped" --argjson brightness "$brightness" \
       --argjson rgb "[${CFG_ALERT_RGB}]" \
       '{ entity_id: $entity, rgb_color: $rgb, brightness: $brightness }' 2>/dev/null) || { rc=1; continue; }

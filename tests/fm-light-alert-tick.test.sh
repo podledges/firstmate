@@ -365,6 +365,23 @@ test_idle_paused_and_done_are_not_stalled() {
   pass "light-alert-tick: paused and done workers are not stalled"
 }
 
+test_idle_progress_between_fires_resets_the_clock() {
+  idle_world idlegap
+  add_task w1 "$EMPTY_PANE" 5000
+  add_task w2 "$EMPTY_PANE" 5000
+  echo 'state: blocked · source: status-log · stuck' > "$W/crew/w1"
+  echo 'state: working · source: run-step · pipeline step review' > "$W/crew/w2"
+  tick
+  age_progress 120
+  printf '%s\n' "$(( $(date +%s) - 10 ))" > "$W/state/.light-alert-last-fleet-idle"
+  tick
+  echo 'state: done · source: status-log · PR open' > "$W/crew/w2"
+  printf '%s\n' "$(( $(date +%s) - 700 ))" > "$W/state/.light-alert-last-fleet-idle"
+  tick
+  assert_equals 0 "$(pulses)" "progress seen while the event was not yet due still resets the idle clock"
+  pass "light-alert-tick: progress between fires is not lost to the due check"
+}
+
 test_dialog_pane_fires_and_names_the_worker
 test_dialog_with_an_unproven_composer_still_fires
 test_open_decision_never_fires
@@ -386,3 +403,4 @@ test_idle_busy_and_moving_pane_is_progress
 test_idle_parked_decisions_are_not_stalled_work
 test_idle_ignores_workers_not_in_flight_and_empty_fleet
 test_idle_paused_and_done_are_not_stalled
+test_idle_progress_between_fires_resets_the_clock

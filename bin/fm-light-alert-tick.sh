@@ -136,26 +136,36 @@ TICK_FLOOR_SECS=30
 # in CFG and the configuration block above.
 CONDITIONS="pane_blocked fleet_idle"
 
-declare -A CFG=(
-  [tick_interval_secs]=30
-  [pane_blocked_enabled]=0
-  [pane_blocked_event]=pane-blocked
-  [pane_blocked_interval_secs]=1200
-  [pane_blocked_dwell_secs]=300
-  [pane_blocked_require_dialog]=1
-  [fleet_idle_enabled]=0
-  [fleet_idle_event]=fleet-idle
-  [fleet_idle_interval_secs]=1200
-  [fleet_idle_window_secs]=900
-  [fleet_idle_count_decisions]=0
-)
+CFG_KEYS="tick_interval_secs pane_blocked_enabled pane_blocked_event
+  pane_blocked_interval_secs pane_blocked_dwell_secs pane_blocked_require_dialog
+  fleet_idle_enabled fleet_idle_event fleet_idle_interval_secs
+  fleet_idle_window_secs fleet_idle_count_decisions"
+
+cfg_get() { local var="CFG_V_$1"; printf '%s' "${!var:-}"; }
+cfg_set() { printf -v "CFG_V_$1" '%s' "$2"; }
+cfg_known() { case " $(printf '%s' "$CFG_KEYS" | tr '\n' ' ' | tr -s ' ') " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+
+cfg_defaults() {
+  cfg_set tick_interval_secs 30
+  cfg_set pane_blocked_enabled 0
+  cfg_set pane_blocked_event pane-blocked
+  cfg_set pane_blocked_interval_secs 1200
+  cfg_set pane_blocked_dwell_secs 300
+  cfg_set pane_blocked_require_dialog 1
+  cfg_set fleet_idle_enabled 0
+  cfg_set fleet_idle_event fleet-idle
+  cfg_set fleet_idle_interval_secs 1200
+  cfg_set fleet_idle_window_secs 900
+  cfg_set fleet_idle_count_decisions 0
+}
+cfg_defaults
 
 # What a condition reports back: how many things matched and who they are.
 COND_COUNT=0
 COND_DETAIL=
 # Per-task evidence gathered once per evaluation and shared by the conditions.
 TASK_IDS=()
-declare -A T_META=() T_KIND=() T_BACKEND=() T_TARGET=() T_LABEL=()
+T_META=(); T_KIND=(); T_BACKEND=(); T_TARGET=(); T_LABEL=()
 LIBS_LOADED=0
 READ_ONLY=0
 
@@ -193,25 +203,26 @@ load_config() {
       key=${key//[[:space:]]/}
       value=${value#"${value%%[![:space:]]*}"}
       value=${value%"${value##*[![:space:]]}"}
-      [ -z "${CFG[$key]+set}" ] || CFG[$key]=$value
+      cfg_known "$key" && cfg_set "$key" "$value"
     done < "$CONFIG_FILE"
   fi
-  for key in "${!CFG[@]}"; do
-    env_name="FM_LIGHT_ALERT_TICK_${key^^}"
+  for key in $CFG_KEYS; do
+    env_name="FM_LIGHT_ALERT_TICK_$(printf '%s' "$key" | tr 'a-z' 'A-Z')"
     env_value=${!env_name:-}
-    [ -z "$env_value" ] || CFG[$key]=$env_value
+    [ -z "$env_value" ] || cfg_set "$key" "$env_value"
   done
 }
 
 # A malformed number falls back to its default instead of becoming a loop that
 # fires on every tick or never.
 cfg_uint() {  # <key> <fallback>
-  local v=${CFG[$1]:-}
+  local v
+  v=$(cfg_get "$1")
   case "$v" in ''|*[!0-9]*) printf '%s' "$2" ;; *) printf '%s' "$((10#$v))" ;; esac
 }
 
 cfg_on() {  # <key>
-  case "${CFG[$1]:-0}" in 1|on|true|yes) return 0 ;; *) return 1 ;; esac
+  case "$(cfg_get "$1")" in 1|on|true|yes) return 0 ;; *) return 1 ;; esac
 }
 
 # An event name becomes part of a filename, so it is held to a plain alphabet.
@@ -267,22 +278,22 @@ collect_tasks() {
     kind=$(fm_meta_get "$meta" kind)
     [ -n "$kind" ] || kind=ship
     TASK_IDS+=("$id")
-    T_META[$id]=$meta
-    T_KIND[$id]=$kind
-    T_BACKEND[$id]=$(fm_backend_of_meta "$meta")
-    T_TARGET[$id]=$(fm_backend_target_of_meta "$meta")
-    T_LABEL[$id]="fm-$id"
+    T_META+=("$meta")
+    T_KIND+=("$kind")
+    T_BACKEND+=("$(fm_backend_of_meta "$meta")")
+    T_TARGET+=("$(fm_backend_target_of_meta "$meta")")
+    T_LABEL+=("fm-$id")
   done
 }
 
 # 0 when the task's agent is provably alive. A backend with no recovery-grade
 # classifier answers `unverified`, read as alive only while the endpoint exists.
-task_agent_alive() {  # <id>
-  local id=$1 verdict
-  verdict=$(fm_backend_agent_state "${T_BACKEND[$id]}" "${T_TARGET[$id]}" 2>/dev/null || true)
+task_agent_alive() {  # <task index>
+  local i=$1 verdict
+  verdict=$(fm_backend_agent_state "${T_BACKEND[$i]}" "${T_TARGET[$i]}" 2>/dev/null || true)
   case "$verdict" in
     alive) return 0 ;;
-    unverified) fm_backend_target_exists "${T_BACKEND[$id]}" "${T_TARGET[$id]}" "${T_LABEL[$id]}" 2>/dev/null ;;
+    unverified) fm_backend_target_exists "${T_BACKEND[$i]}" "${T_TARGET[$i]}" "${T_LABEL[$i]}" 2>/dev/null ;;
     *) return 1 ;;
   esac
 }
@@ -290,7 +301,7 @@ task_agent_alive() {  # <id>
 # Seconds the pane has been unchanged, from the watcher's own marker. Fails when
 # the watcher has not tracked the window, which every caller reads as "no
 # evidence of a frozen pane" and therefore does not fire on.
-pane_frozen_secs() {  # <id>
+pane_frozen_secs() {  # <task index>
   local mtime now
   mtime=$(file_mtime "$STATE/.hash-$(window_key "${T_TARGET[$1]}")") || return 1
   case "$mtime" in ''|*[!0-9]*) return 1 ;; esac
@@ -331,25 +342,26 @@ dialog_evidence() {  # <harness>
 # Each returns 0 when it holds, having set COND_COUNT and COND_DETAIL.
 
 cond_pane_blocked() {
-  local id dwell frozen safety capture harness evidence matched_ids=''
+  local i id dwell frozen safety capture harness evidence matched_ids=''
   local require=0
   dwell=$(cfg_uint pane_blocked_dwell_secs 300)
   cfg_on pane_blocked_require_dialog && require=1
   COND_COUNT=0
   COND_DETAIL=
-  for id in "${TASK_IDS[@]}"; do
-    frozen=$(pane_frozen_secs "$id") || continue
+  for ((i = 0; i < ${#TASK_IDS[@]}; i++)); do
+    id=${TASK_IDS[$i]}
+    frozen=$(pane_frozen_secs "$i") || continue
     [ "$frozen" -ge "$dwell" ] || continue
-    task_agent_alive "$id" || continue
-    safety=$(fm_backend_input_guard_state "${T_BACKEND[$id]}" "${T_TARGET[$id]}" "${T_LABEL[$id]}" 2>/dev/null) || continue
+    task_agent_alive "$i" || continue
+    safety=$(fm_backend_input_guard_state "${T_BACKEND[$i]}" "${T_TARGET[$i]}" "${T_LABEL[$i]}" 2>/dev/null) || continue
     case "$safety" in composer-*) ;; *) continue ;; esac
     evidence='pending composer'
     if [ "$require" != 1 ] && [ "$safety" != composer-pending ]; then
       continue
     fi
     if [ "$require" = 1 ]; then
-      capture=$(fm_backend_capture "${T_BACKEND[$id]}" "${T_TARGET[$id]}" 40 "${T_LABEL[$id]}" 2>/dev/null) || continue
-      harness=$(fm_meta_get "${T_META[$id]}" harness)
+      capture=$(fm_backend_capture "${T_BACKEND[$i]}" "${T_TARGET[$i]}" 40 "${T_LABEL[$i]}" 2>/dev/null) || continue
+      harness=$(fm_meta_get "${T_META[$i]}" harness)
       evidence=$(printf '%s' "$capture" | dialog_evidence "$harness") || continue
     fi
     log info "pane_blocked: $id frozen ${frozen}s, $evidence"
@@ -377,7 +389,7 @@ progress_seen() {  # <now>
 }
 
 cond_fleet_idle() {
-  local id window now since moved line verdict src matched_ids='' stalled=0
+  local i id window now since moved line verdict src matched_ids='' stalled=0
   local count_decisions=0 inflight
   window=$(cfg_uint fleet_idle_window_secs 900)
   cfg_on fleet_idle_count_decisions && count_decisions=1
@@ -389,9 +401,10 @@ cond_fleet_idle() {
     return 1
   fi
   inflight=" $(in_flight_ids | tr '\n' ' ') "
-  for id in "${TASK_IDS[@]}"; do
-    [ "${T_KIND[$id]}" != secondmate ] || continue
-    [ -d "$(fm_meta_get "${T_META[$id]}" worktree)" ] || continue
+  for ((i = 0; i < ${#TASK_IDS[@]}; i++)); do
+    id=${TASK_IDS[$i]}
+    [ "${T_KIND[$i]}" != secondmate ] || continue
+    [ -d "$(fm_meta_get "${T_META[$i]}" worktree)" ] || continue
     line=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$CREW_STATE_BIN" "$id" 2>/dev/null | head -n 1) || line=
     case "$line" in state:*) ;; *) continue ;; esac
     verdict=${line#state: }
@@ -399,7 +412,7 @@ cond_fleet_idle() {
     src=${line#*source: }
     src=${src%% *}
     moved=0
-    since=$(pane_frozen_secs "$id") && [ "$since" -lt "$window" ] && moved=1
+    since=$(pane_frozen_secs "$i") && [ "$since" -lt "$window" ] && moved=1
     case "$verdict" in
       working)
         # A pipeline step is progress on its own evidence. A merely busy pane
@@ -447,18 +460,23 @@ condition_reason() {  # <name> <event>
 }
 
 # Evaluate one condition only when its event is DUE, so a condition that fired a
-# minute ago is not re-read until the interval has passed. Not due and not
+# minute ago is not re-read until the interval has passed. The one exception is
+# fleet_idle's progress clock, which is read on every tick so it never goes
+# stale between fires. Not due and not
 # holding are both silent, which is what makes the signal stop on its own.
 run_condition() {  # <name>
   local name=$1 event interval now last reason
   cfg_on "${name}_enabled" || return 0
-  event=${CFG[${name}_event]}
+  event=$(cfg_get "${name}_event")
   event_name_valid "$event" || { log warn "$name: event name '$event' is not valid; not evaluating"; return 0; }
   interval=$(cfg_uint "${name}_interval_secs" 1200)
   [ "$interval" -gt 0 ] || interval=1200
   now=$(now_epoch)
   last=$(last_fired "$event")
-  [ "$now" -ge $(( last + interval )) ] || return 0
+  if [ "$now" -lt $(( last + interval )) ]; then
+    [ "$name" != fleet_idle ] || cond_fleet_idle || true
+    return 0
+  fi
   "cond_$name" || return 0
   reason=$(condition_reason "$name" "$event")
   # Stamp before pulsing: a pulse takes tens of seconds, and a failed one must
@@ -501,7 +519,7 @@ cmd_status() {
   collect_tasks
   now=$(now_epoch)
   for name in $CONDITIONS; do
-    event=${CFG[${name}_event]}
+    event=$(cfg_get "${name}_event")
     interval=$(cfg_uint "${name}_interval_secs" 1200)
     last=$(last_fired "$event")
     printf '%s: enabled=%s event=%s interval=%ss last_fired=%s\n' "$name" \
