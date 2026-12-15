@@ -54,6 +54,10 @@ case "${BASH_SOURCE[0]}" in
 esac
 # shellcheck source=bin/fm-agent-home-lib.sh
 . "$FM_CONTROL_LIB_DIR/fm-agent-home-lib.sh"
+# fm_control_dismissable_prompt below reads the rendered harness-prompt
+# signatures this repo recognises, and bin/fm-busy-lib.sh is their one owner.
+# shellcheck source=bin/fm-busy-lib.sh
+. "$FM_CONTROL_LIB_DIR/fm-busy-lib.sh"
 unset FM_CONTROL_LIB_DIR
 
 # The complete control-plane verb allowlist, one per line.
@@ -62,12 +66,13 @@ fm_control_verbs() {
 interrupt
 exit
 relaunch
+dismiss-prompt
 EOF
 }
 
 fm_control_verb_allowed() {  # <verb>
   case "${1-}" in
-    interrupt|exit|relaunch) return 0 ;;
+    interrupt|exit|relaunch|dismiss-prompt) return 0 ;;
   esac
   return 1
 }
@@ -236,6 +241,30 @@ fm_control_interrupt_ack_source() {  # <harness>
     claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|rovo|agy|devin) printf 'none' ;;
     *) return 1 ;;
   esac
+}
+
+# Claude's recognized tool-approval dialog advertises Escape to decline the
+# tool call without granting permission. No other adapter is verified here.
+fm_control_dismiss_key() {  # <harness>
+  case "${1-}" in
+    claude) printf 'Escape' ;;
+    *) return 1 ;;
+  esac
+}
+
+# Name the specific prompt that the control plane knows how to cancel.
+# fm_busy_approval_prompt_parked owns the rendered signature.
+fm_control_dismissable_prompt() {  # <harness> <screen>
+  local harness=${1-} screen=${2-}
+  [ -n "$screen" ] || return 1
+  case "$harness" in
+    claude)
+      printf '%s' "$screen" | fm_busy_approval_prompt_parked "$harness" || return 1
+      printf '%s' 'Claude tool-approval dialog'
+      return 0
+      ;;
+  esac
+  return 1
 }
 
 # The command that exits the agent from its own composer.

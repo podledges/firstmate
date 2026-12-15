@@ -15,7 +15,7 @@ The failure repeated across harnesses and homes, and the workaround (remember to
 
 `bin/fm-control-lib.sh` is the single executable owner of three capability tables, which have no side effects, so they can be read as a contract:
 
-- The **verb allowlist**: `interrupt`, `exit`, `relaunch`.
+- The **verb allowlist**: `interrupt`, `exit`, `relaunch`, `dismiss-prompt`.
   There is no arbitrary-text and no generic raw-key entry point.
   A caller either names an allowlisted verb or is refused.
 - **Per-harness mechanics**: the key that cancels a running turn, how many times it must be delivered, whether the composer needs clearing afterwards, the command that exits the agent, and which task kinds the adapter is verified to run.
@@ -35,6 +35,7 @@ A recorded `harness=` is not always an exact adapter name: a task launched from 
 | `interrupt` | Deliver the harness's verified interrupt sequence while leaving the agent running. | Delivery succeeds while the endpoint still exists and the agent is still alive where the backend can classify that; cancellation is confirmed only from an adapter-owned acknowledgement and otherwise reports `cancel=unconfirmed`. |
 | `exit` | Stop the agent, preserving the endpoint, the worktree, and every uncommitted change. | The backend's recovery-grade classifier reports the agent gone. Already-stopped is idempotent success. An endpoint reading `missing` goes through the same [absence proof](#reclaiming-a-task-whose-endpoint-is-gone) the reclaim uses before anything is claimed about it, using the recorded endpoint binding: proven gone reports `endpoint-gone` (the agent went with it, and the endpoint this verb normally preserves did not survive), a pane that turns out to be there and idle is the ordinary `already-stopped`, one whose agent is back takes the ordinary interrupt-then-exit path. Legacy, partial, mismatched or ambiguous tmux records refuse rather than claim a stop they cannot prove. |
 | `relaunch` | Replace the running agent with a new one in the same worktree - and the same endpoint whenever that endpoint still exists - on the exact recorded adapter or an explicitly chosen harness, model, and effort. | The new agent is alive on the endpoint the task's record now names, and that record names the harness that is actually running. |
+| `dismiss-prompt` | Send one Escape to a recognized Claude tool-approval dialog, declining the pending tool call without granting permission. | The dialog is gone and the composer is proven empty. |
 
 An exit that delivers lifecycle input but cannot prove the agent stopped fails with `exit=unconfirmed`, reports the observed agent state and any interrupt cancellation claim, and never claims that nothing changed.
 Interrupt never rewrites busy state as proof of its own success.
@@ -61,6 +62,11 @@ Control actions are deliberately refused rather than queued.
 A delayed interrupt, exit, or relaunch could apply to a different future turn or shell context, so an operator must retry it after the pane is unfocused and the composer is empty.
 Conversational parser-native or explicit-target text uses a different rule: `fm-send.sh` durably defers it for watcher-driven replay because its intended meaning remains valid once the same endpoint becomes safe.
 Ordinary task text is already durable in the steering inbox and defers only its constant doorbell.
+
+`dismiss-prompt` is an explicit exception to the empty-composer precondition, not a fallback that another verb can invoke.
+It requires a live agent, an affirmatively unfocused pane, and a recognized active approval dialog with a visible cancel affordance.
+It never selects an option, sends text, retries with another key, or grants permission.
+The [live verification](verification/runtime-backends.md#claude-tool-approval-on-flagless-resume) exercises both refusal and cancellation.
 
 `exit` also refuses, naming the dialog as `blocked on a prompt`, when the screen shows a recognised dialog that a further Enter would answer, whether the dialog was open before the exit command was typed or the submitting Enter opened it; it sends no Escape and chooses no option, so closing the dialog is left to the operator.
 A stopped agent whose pane still shows the dialog text is not refused.

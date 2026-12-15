@@ -2327,6 +2327,103 @@ test_claude_permission_mode_auto_swaps_only_the_permission_flag() {
   pass "config/claude-permission-mode=auto replaces --dangerously-skip-permissions with --permission-mode auto"
 }
 
+# --- the durable half of the launch grants -----------------------------------
+#
+# The regression these pin (2026-12-14/15): argv does not survive. Herdr's
+# resume_agents_on_restore relaunches a restored pane's Claude from the session
+# reference its integration reported - a bare `claude --resume <id>` with no
+# flags, no --add-dir grants and no env prefix - and six workers came back that
+# way, raised an approval dialog on their next tool call, and parked where no
+# fm-control verb could reach them. cwd IS preserved, and Claude reads project
+# and local settings from cwd, so the same firstmate-owned settings file that
+# already carries the busy-state hooks now also carries the posture.
+
+claude_worker_settings() {  # <worktree>
+  cat "$1/.claude/settings.local.json"
+}
+
+test_claude_launch_writes_a_durable_bypass_posture() {
+  local rec id out status settings state_real data_real root_real
+  id=durable-perm-bypass-z40
+  rec=$(make_spawn_case durable-perm-bypass claude "$id")
+  read_case_record "$rec"
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  status=$?
+  expect_code 0 "$status" "claude spawn should succeed"$'\n'"$out"
+
+  settings=$(claude_worker_settings "$WT_DIR")
+  printf '%s' "$settings" | jq -e '.permissions.defaultMode == "bypassPermissions"' >/dev/null \
+    || fail "the worker settings file must carry the durable bypass posture, got: $settings"
+  # Every task channel the --add-dir flags grant must also be durable, or a
+  # restored worker parks on an out-of-worktree read instead of a tool call.
+  state_real=$(cd "$HOME_DIR/state" && pwd -P)
+  data_real=$(cd "$HOME_DIR/data" && pwd -P)
+  root_real=$(cd "$ROOT" && pwd -P)
+  printf '%s' "$settings" | jq -e --arg a "$state_real/operational-inbox" \
+    --arg b "$state_real/$id.inbox" --arg c "$data_real/$id" --arg d "$root_real/.agents/skills" \
+    '.permissions.additionalDirectories == [$a, $b, $c, $d]' >/dev/null \
+    || fail "the durable grant must list exactly the task channels --add-dir grants, got: $settings"
+  # The hooks this file already carried must survive the addition.
+  printf '%s' "$settings" | jq -e '.hooks.UserPromptSubmit and .hooks.Stop' >/dev/null \
+    || fail "the durable posture must not displace the busy-state hooks, got: $settings"
+  git -C "$WT_DIR" check-ignore -q .claude/settings.local.json \
+    || fail "the firstmate-owned settings file must stay out of the worker's git status"
+  pass "a Claude worker launch writes a bypass posture that survives a restart with no launch flags"
+}
+
+test_claude_auto_mode_writes_channels_but_never_a_mode_settings_cannot_grant() {
+  local rec id out status settings
+  id=durable-perm-auto-z41
+  rec=$(make_spawn_case durable-perm-auto claude "$id")
+  read_case_record "$rec"
+  printf 'auto\n' > "$HOME_DIR/config/claude-permission-mode"
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  status=$?
+  expect_code 0 "$status" "claude spawn with claude-permission-mode=auto should succeed"$'\n'"$out"
+
+  settings=$(claude_worker_settings "$WT_DIR")
+  # Claude's own resolver accepts defaultMode "auto" ONLY from policy, user or
+  # flag settings, because project and local settings are repo-controllable.
+  # Writing it here would be a silent no-op, so the auto posture is deliberately
+  # not made durable and keeps today's launch-flag-only behaviour.
+  printf '%s' "$settings" | jq -e '.permissions.defaultMode == null' >/dev/null \
+    || fail "auto mode must not be written where Claude would ignore it, got: $settings"
+  printf '%s' "$settings" | jq -e '(.permissions.additionalDirectories | length) == 4' >/dev/null \
+    || fail "the task-channel grant must still be durable under auto, got: $settings"
+  pass "a posture Claude would ignore from a project settings file is not written, while the channel grant still is"
+}
+
+test_raw_claude_launch_does_not_gain_permissions() {
+  local rec id out settings
+  id=durable-perm-raw-z42
+  rec=$(make_spawn_case durable-perm-raw claude "$id")
+  read_case_record "$rec"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 'claude --permission-mode default') \
+    || fail "raw Claude spawn failed: $out"
+  settings=$(claude_worker_settings "$WT_DIR")
+  printf '%s' "$settings" | jq -e 'has("permissions") | not' >/dev/null \
+    || fail "a raw command must not gain managed launch permissions, got: $settings"
+  pass "a raw Claude launch retains its explicit permission policy"
+}
+
+test_claude_settings_refuse_symlinked_directory() {
+  local rec id out rc
+  id=durable-perm-link-z43
+  rec=$(make_spawn_case durable-perm-link claude "$id")
+  read_case_record "$rec"
+  mkdir "$CASE_DIR/outside"
+  ln -s "$CASE_DIR/outside" "$WT_DIR/.claude"
+  (cd "$WT_DIR" && printf '\n/.claude\n' >> "$(git rev-parse --git-path info/exclude)")
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR"); rc=$?
+  expect_code 1 "$rc" "Claude spawn must not write settings through a symlink: $out"
+  assert_contains "$out" "symlinked or tracked path" "the refusal should name the unsafe path"
+  assert_absent "$CASE_DIR/outside/settings.local.json" "the worker settings escaped the worktree"
+  [ ! -s "$LAUNCH_LOG" ] || fail "Claude launched despite the unsafe settings path"
+  pass "Claude spawn refuses a settings directory symlink without writing outside the worktree"
+}
+
 test_claude_permission_mode_auto_reaches_scout_launch() {
   local rec id out status launch
   id=permmode-scout-z21
@@ -2477,6 +2574,10 @@ test_lavish_absent_config_preserves_destination_ambient
 test_claude_omits_config_dir_prefix_when_unset
 test_claude_permission_mode_bypass_matches_absent_launch
 test_claude_permission_mode_auto_swaps_only_the_permission_flag
+test_claude_launch_writes_a_durable_bypass_posture
+test_claude_auto_mode_writes_channels_but_never_a_mode_settings_cannot_grant
+test_raw_claude_launch_does_not_gain_permissions
+test_claude_settings_refuse_symlinked_directory
 test_claude_permission_mode_auto_reaches_scout_launch
 test_claude_worker_launch_covers_task_channel_dirs
 test_claude_permission_mode_invalid_refuses_before_endpoint_or_metadata

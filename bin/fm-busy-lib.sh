@@ -1008,6 +1008,28 @@ fm_busy_launch_prompt_parked() {  # <harness>
   esac
 }
 
+# Recognize the active Claude tool-approval dialog from a plain screen tail on
+# stdin. A question followed by contiguous menu options and the actual Escape
+# affordance at the bottom distinguishes the dialog from prose and scrollback.
+# Control input also relies on this classifier, so there are no regex overrides.
+fm_busy_approval_prompt_parked() {  # <harness>
+  case "${1:-}" in
+    claude*) ;;
+    *) return 1 ;;
+  esac
+  awk '
+    /^[[:space:]]*$/ { next }
+    { sub(/^[[:space:]]*(❯[[:space:]]*)?/, "") }
+    /^Do you want to / { step = 1; next }
+    step == 1 && /^1\. Yes[[:space:]]*$/ { step = 2; next }
+    step == 2 && /^2\. Yes(,|[[:space:]])/ { step = 3; next }
+    step == 3 && /^3\. No([,[:space:]]|$)/ { step = 4; next }
+    step == 4 && /^Esc to cancel[[:space:]]*·[[:space:]]*Tab to amend([[:space:]]|$)/ { step = 5; next }
+    { step = 0 }
+    END { exit (step != 5) }
+  '
+}
+
 # fm_busy_classify: semantic classification for a task whose endpoint the
 # caller has already established as present. Prints "<verdict> <source>":
 # busy|idle|unknown plus the producing source (see header). Never probes
@@ -1061,6 +1083,11 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
       if [ "$r_state" = busy ] && [ "$r_source" = fm-spawn ] && [ -n "$tail40" ] \
         && printf '%s' "$tail40" | fm_busy_launch_prompt_parked "$harness"; then
         printf 'unknown launch-prompt'
+      elif [ "$r_state" = busy ] && [ -n "$tail40" ] \
+        && printf '%s' "$tail40" | fm_busy_approval_prompt_parked "$harness"; then
+        # UserPromptSubmit can leave a live busy record while the turn waits
+        # for human input. Do not let that record suppress wedge detection.
+        printf 'unknown approval-prompt'
       else
         printf '%s %s' "$r_state" "$r_source"
       fi

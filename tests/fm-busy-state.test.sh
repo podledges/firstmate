@@ -558,6 +558,103 @@ test_record_read_leaves_caller_shell_intact() {
   pass "record parsing never clobbers the caller's positional parameters, glob setting, or fields"
 }
 
+# --- approval-prompt backstop (a LIVE busy record held open by a mid-turn
+# tool-approval dialog must classify unknown rather than busy) ---------------
+#
+# The 2026-12-15 wedge: workers came back from a runtime-backend restart
+# without their launch flags, raised an approval dialog on the next tool call,
+# and parked. UserPromptSubmit had already written busy and no Stop,
+# StopFailure or SessionEnd can fire while the dialog stands, so the record
+# read busy for hours against a process idle in epoll_wait, and every stale
+# wake was absorbed as a false alarm.
+
+# The dialog, transcribed from one measured live on claude 2.1.223.
+APPROVAL_DIALOG=' Bash command
+
+   rm -f /tmp/probe
+   Run shell command
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to tmp/ from this project
+   3. No
+
+ Esc to cancel · Tab to amend · ctrl+e to explain'
+
+test_approval_prompt_downgrades_a_live_busy_record() {
+  local state gen out
+  state=$(new_state_dir approval-live)
+  gen=$("$EV" arm "$state" t1)
+  "$EV" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit \
+    || fail "apply busy failed"
+  out=$(fm_busy_classify tmux w1 claude t1 "$state")
+  [ "$out" = "busy claude-hook" ] || fail "setup: expected 'busy claude-hook', got '$out'"
+
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" "$APPROVAL_DIALOG")
+  [ "$out" = "unknown approval-prompt" ] \
+    || fail "a turn held open by a tool-approval dialog must classify unknown approval-prompt, got '$out'"
+  pass "a live busy record parked on a tool-approval dialog classifies unknown approval-prompt, not busy"
+}
+
+test_approval_prompt_requires_both_markers() {
+  local state gen out
+  state=$(new_state_dir approval-partial)
+  gen=$("$EV" arm "$state" t1)
+  "$EV" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit >/dev/null
+
+  # The question alone is ordinary prose a worker can render while genuinely
+  # working - this very repository's own text contains it - so it must not
+  # downgrade a real busy record on its own.
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" 'Do you want to proceed with the refactor?
+I will edit three files next.')
+  [ "$out" = "busy claude-hook" ] \
+    || fail "the question line alone must not downgrade a working agent, got '$out'"
+
+  # Equally, the dialog's option row without the question is not the dialog.
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" 'Esc to cancel . Tab to amend
+still writing the migration')
+  [ "$out" = "busy claude-hook" ] \
+    || fail "the footer alone must not downgrade a working agent, got '$out'"
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" "$APPROVAL_DIALOG"$'\n❯ new turn')
+  [ "$out" = "busy claude-hook" ] || fail "an old dialog must not hide a new turn, got '$out'"
+  pass "the approval backstop requires an active dialog, not prose or earlier terminal output"
+}
+
+test_approval_prompt_leaves_an_idle_record_alone() {
+  local state gen out
+  state=$(new_state_dir approval-idle)
+  gen=$("$EV" arm "$state" t1)
+  "$EV" apply "$state" t1 idle --gen "$gen" --source claude-hook --event stop >/dev/null
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" "$APPROVAL_DIALOG")
+  [ "$out" = "idle claude-hook" ] \
+    || fail "the backstop must only ever downgrade busy, never rewrite an idle record, got '$out'"
+  pass "the approval backstop only downgrades a busy record and leaves idle readings untouched"
+}
+
+test_approval_prompt_scoped_to_measured_harnesses() {
+  local state gen out h
+  for h in pi omp gemini opencode; do
+    state=$(new_state_dir "approval-$h")
+    gen=$("$EV" arm "$state" t1)
+    [ -n "$gen" ] || fail "could not seed a real busy record for $h"
+    out=$(fm_busy_classify tmux w1 "$h" t1 "$state" "$APPROVAL_DIALOG")
+    [ "$out" != "unknown approval-prompt" ] \
+      || fail "$h has no measured approval dialog and must not use Claude's signature, got '$out'"
+  done
+  pass "the approval backstop is scoped to the harness its dialog was measured on"
+}
+
+test_approval_prompt_requires_a_captured_tail() {
+  local state gen out
+  state=$(new_state_dir approval-no-tail)
+  gen=$("$EV" arm "$state" t1)
+  "$EV" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit >/dev/null
+  out=$(fm_busy_classify tmux w1 claude t1 "$state")
+  [ "$out" = "busy claude-hook" ] \
+    || fail "with no captured tail the backstop must not fire, got '$out'"
+  pass "the approval backstop never fires without a captured tail to read"
+}
+
 test_boolean_view_never_promotes_unknown() {
   local state gen
   state=$(new_state_dir boolean)
@@ -617,6 +714,11 @@ test_launch_prompt_never_shortens_a_working_launch
 test_launch_prompt_scoped_to_armed_harnesses
 test_launch_prompt_never_reclassifies_an_advanced_record
 test_launch_prompt_requires_a_captured_tail
+test_approval_prompt_downgrades_a_live_busy_record
+test_approval_prompt_requires_both_markers
+test_approval_prompt_leaves_an_idle_record_alone
+test_approval_prompt_scoped_to_measured_harnesses
+test_approval_prompt_requires_a_captured_tail
 test_grok_regex_isolated
 test_codex_unverified_gate
 test_kimi_unverified_gate
