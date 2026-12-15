@@ -334,6 +334,8 @@ test_idle_parked_decisions_are_not_stalled_work() {
   assert_equals 0 "$(pulses)" "a recorded decision for the captain is queued work"
   printf 'fleet_idle_count_decisions=1\n' >> "$W/config/light-alert-conditions"
   tick
+  age_progress 120
+  tick
   assert_equals 1 "$(pulses)" "count_decisions=1 is the explicit opt-in"
   pass "light-alert-tick: a parked decision is not a stalled worker unless configured"
 }
@@ -382,6 +384,36 @@ test_idle_progress_between_fires_resets_the_clock() {
   pass "light-alert-tick: progress between fires is not lost to the due check"
 }
 
+test_idle_clock_does_not_go_stale_while_nothing_is_stalled() {
+  idle_world idlequiet
+  add_task w1 "$EMPTY_PANE" 5000
+  echo 'state: done · source: status-log · PR open' > "$W/crew/w1"
+  tick
+  age_progress 5000
+  tick
+  echo 'state: blocked · source: status-log · stuck' > "$W/crew/w1"
+  tick
+  assert_equals 0 "$(pulses)" "a worker that only just stalled has not been idle for the window"
+  age_progress 120
+  tick
+  assert_equals 1 "$(pulses)" "it fires once the stall itself has lasted the window"
+  pass "light-alert-tick: the idle window starts when the first stalled worker appears"
+}
+
+test_idle_clock_restarts_after_being_disabled() {
+  idle_world idlereenable
+  add_task w1 "$EMPTY_PANE" 5000
+  echo 'state: blocked · source: status-log · stuck' > "$W/crew/w1"
+  tick
+  age_progress 5000
+  sed -i 's/fleet_idle_enabled=1/fleet_idle_enabled=0/' "$W/config/light-alert-conditions"
+  tick
+  sed -i 's/fleet_idle_enabled=0/fleet_idle_enabled=1/' "$W/config/light-alert-conditions"
+  tick
+  assert_equals 0 "$(pulses)" "re-enabling does not fire on a clock that stood still while disabled"
+  pass "light-alert-tick: re-enabling fleet-idle restarts its clock"
+}
+
 test_dialog_pane_fires_and_names_the_worker
 test_dialog_with_an_unproven_composer_still_fires
 test_open_decision_never_fires
@@ -404,3 +436,5 @@ test_idle_parked_decisions_are_not_stalled_work
 test_idle_ignores_workers_not_in_flight_and_empty_fleet
 test_idle_paused_and_done_are_not_stalled
 test_idle_progress_between_fires_resets_the_clock
+test_idle_clock_does_not_go_stale_while_nothing_is_stalled
+test_idle_clock_restarts_after_being_disabled

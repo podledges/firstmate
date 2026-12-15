@@ -396,10 +396,6 @@ cond_fleet_idle() {
   now=$(now_epoch)
   COND_COUNT=0
   COND_DETAIL=
-  if [ ! -f "$PROGRESS_MARK" ]; then
-    progress_seen "$now"
-    return 1
-  fi
   inflight=" $(in_flight_ids | tr '\n' ' ') "
   for ((i = 0; i < ${#TASK_IDS[@]}; i++)); do
     id=${TASK_IDS[$i]}
@@ -432,6 +428,10 @@ cond_fleet_idle() {
         ;;
     esac
   done
+  if [ "$stalled" -eq 0 ] || [ ! -f "$PROGRESS_MARK" ]; then
+    progress_seen "$now"
+    return 1
+  fi
   since=$(cat "$PROGRESS_MARK" 2>/dev/null || echo "$now")
   case "$since" in ''|*[!0-9]*) since=$now ;; esac
   [ $(( now - since )) -ge "$window" ] || return 1
@@ -466,7 +466,10 @@ condition_reason() {  # <name> <event>
 # holding are both silent, which is what makes the signal stop on its own.
 run_condition() {  # <name>
   local name=$1 event interval now last reason
-  cfg_on "${name}_enabled" || return 0
+  if ! cfg_on "${name}_enabled"; then
+    [ "$name" != fleet_idle ] || rm -f "$PROGRESS_MARK"
+    return 0
+  fi
   event=$(cfg_get "${name}_event")
   event_name_valid "$event" || { log warn "$name: event name '$event' is not valid; not evaluating"; return 0; }
   interval=$(cfg_uint "${name}_interval_secs" 1200)
