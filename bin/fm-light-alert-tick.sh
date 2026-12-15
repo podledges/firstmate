@@ -77,8 +77,9 @@
 # CADENCE: an event fires when its condition holds AND at least
 # <event>_interval_secs have passed since it last fired, so three stuck workers
 # are one pulse per interval, naming how many. It stops the moment the
-# condition clears: a condition is only evaluated when due, and a due condition
-# that does not hold fires nothing. The last-fired time is durable
+# condition clears: a condition only fires when due, and a due condition that
+# does not hold fires nothing. fleet_idle alone is also read off-due, at most
+# once per IDLE_SCAN_FLOOR_SECS, to keep its progress clock current. The last-fired time is durable
 # (state/.light-alert-last-<event>), so a watcher restart keeps the cadence.
 #
 # FAILURE POSTURE: this runs beside fleet supervision and must never harm it. It
@@ -471,8 +472,8 @@ condition_reason() {  # <name> <event>
 
 # Evaluate one condition only when its event is DUE, so a condition that fired a
 # minute ago is not re-read until the interval has passed. The one exception is
-# fleet_idle's progress clock, which is read on every tick so it never goes
-# stale between fires. Not due and not
+# fleet_idle's progress clock, which is refreshed off-due at most once per
+# IDLE_SCAN_FLOOR_SECS so it does not go stale between fires. Not due and not
 # holding are both silent, which is what makes the signal stop on its own.
 run_condition() {  # <name>
   local name=$1 event interval now last reason scanned
