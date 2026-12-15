@@ -906,6 +906,27 @@ test_a_toast_that_cannot_be_raised_never_costs_the_report() {
 
 # --- a declared published-version source ------------------------------------
 
+test_the_toast_is_bounded_by_the_room_the_watcher_kill_leaves() {
+  local home log path
+  # The toast runs after the sweep, so a bound longer than what is left inside
+  # FM_CHECK_TIMEOUT lets the watcher kill the check before it records the toast,
+  # and the next poll then raises it again.
+  home=$(skewed_group_home notify-bound nixOS)
+  path=$(fixture_path "$TMP_ROOT/notify-bound/old/bin:$TMP_ROOT/notify-bound/new/bin")
+  log="$TMP_ROOT/notify-bound/toasts.log"
+  : > "$log"
+  cat > "$TMP_ROOT/notify-bound/bound-toast.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${FM_WINDOWS_TOAST_TIMEOUT_SECS:-unset}" >> "$FM_TOAST_LOG"
+SH
+  chmod 0755 "$TMP_ROOT/notify-bound/bound-toast.sh"
+  env FM_CHECK_TIMEOUT=10 FM_HOME="$home" PATH="$path" FM_TOOL_UPDATE_INTERVAL=0 \
+    FM_WINDOWS_TOAST_BIN="$TMP_ROOT/notify-bound/bound-toast.sh" FM_TOAST_LOG="$log" \
+    FM_TOOL_UPDATE_NOW=1800000000 "$CHECK" >/dev/null 2>&1
+  [ "$(cat "$log")" -le 8 ] 2>/dev/null || fail "the toast was given '$(cat "$log")'s, more than the 8s a 10s watcher bound leaves"
+  pass "the toast is bounded by the room the watcher's kill leaves"
+}
+
 test_a_declared_published_version_newer_than_installed_is_reported() {
   local home dir out report
   home=$(make_home latest-newer)
@@ -1435,6 +1456,7 @@ test_a_returning_condition_notifies_again_without_waiting_out_the_day
 test_a_check_failure_is_not_notified_as_an_update_waiting
 test_a_toast_that_cannot_be_raised_never_costs_the_report
 test_a_toast_that_did_not_go_out_is_retried_on_the_next_sweep
+test_the_toast_is_bounded_by_the_room_the_watcher_kill_leaves
 test_a_declared_published_version_newer_than_installed_is_reported
 test_a_declared_published_version_already_installed_is_silent
 test_the_published_version_is_read_from_the_answer_not_from_a_diagnostic

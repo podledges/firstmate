@@ -546,7 +546,7 @@ SH
   status=0
   env FM_HOME="$home" FM_CONFIG_OVERRIDE="$home/config" FM_STATE_OVERRIDE="$home/state" \
     PATH="$(fixture_path "$dir")" FM_TOOL_UPDATE_INTERVAL=0 FM_CHECK_TIMEOUT=30 \
-    FM_TOOL_UPDATE_BUDGET_SECS=60 "$ROOT/bin/fm-tool-update-check.sh" check >"$out" 2>&1 || status=$?
+    FM_WINDOWS_TOAST_BIN="$home/no-toast" FM_TOOL_UPDATE_BUDGET_SECS=60 "$ROOT/bin/fm-tool-update-check.sh" check >"$out" 2>&1 || status=$?
   expect_code 0 "$status" "watcher-shaped check exit"
   report=$(cat "$out")
   assert_contains "$report" "sweep budget 60s cut to 27s" \
@@ -560,7 +560,7 @@ SH
   status=0
   env FM_HOME="$home" FM_CONFIG_OVERRIDE="$home/config" FM_STATE_OVERRIDE="$home/state" \
     PATH="$(fixture_path "$dir")" FM_CHECK_TIMEOUT=30 FM_TOOL_UPDATE_BUDGET_SECS=60 \
-    "$GROUP" scan >"$out" 2>&1 || status=$?
+    FM_WINDOWS_TOAST_BIN="$home/no-toast" "$GROUP" scan >"$out" 2>&1 || status=$?
   expect_code 0 "$status" "trigger-fired scan exit"
   report=$(cat "$out")
   assert_contains "$report" "omni update available: 2.0.0 is published and 1.0.0 is installed" \
@@ -589,7 +589,31 @@ test_a_tool_update_check_registry_with_no_groups_has_no_groups_to_act_on() {
   pass "a registry with no groups keeps working and offers the group update nothing to act on"
 }
 
+test_a_zero_or_malformed_update_bound_is_refused_before_anything_runs() {
+  local home dir out status marker var value
+  home=$(make_home bad-bound)
+  dir="$TMP_ROOT/bad-bound/bin"
+  marker="$TMP_ROOT/bad-bound/update-ran"
+  make_copy "$dir" "$TOOL" 'omni 1.0.0'
+  write_config "$home" "{\"groups\":[{\"name\":\"g\",\"tools\":[
+    {\"name\":\"t\",\"command\":\"$TOOL\",\"update\":{\"run\":[\"touch\",\"$marker\"]}}
+  ]}]}"
+  out="$home/out.txt"
+  for var in FM_TOOL_UPDATE_RUN_SECS FM_TOOL_UPDATE_VERSION_SECS; do
+    for value in 0 abc -5; do
+      status=0
+      env FM_HOME="$home" FM_CONFIG_OVERRIDE="$home/config" FM_STATE_OVERRIDE="$home/state" \
+        PATH="$(fixture_path "$dir")" "$var=$value" "$GROUP" update g >"$out" 2>&1 || status=$?
+      expect_code 2 "$status" "$var=$value exit"
+      assert_contains "$(cat "$out")" "$var must be a whole number" "$var=$value gave no reason"
+      assert_absent "$marker" "$var=$value still ran the update with no usable bound"
+    done
+  done
+  pass "a zero, negative, or non-numeric update bound is refused before any update runs"
+}
+
 test_a_tool_update_check_registry_with_no_groups_has_no_groups_to_act_on
+test_a_zero_or_malformed_update_bound_is_refused_before_anything_runs
 test_a_tool_without_an_update_mechanism_is_skipped_and_nothing_else_is_run
 test_a_skip_is_counted_apart_from_a_failure_in_a_mixed_group
 test_a_declared_restart_and_verification_run_in_order_after_the_update

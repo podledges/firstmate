@@ -78,6 +78,19 @@ UPDATE_TIMEOUT_SECS=${FM_TOOL_UPDATE_RUN_SECS:-600}
 # Reading a version back is the same cheap probe the check makes, and asking a
 # restarted service whether it is up is a probe of exactly that kind.
 VERSION_TIMEOUT_SECS=${FM_TOOL_UPDATE_VERSION_SECS:-15}
+# fm_run_timed treats a non-positive bound as no bound, so neither may be 0.
+case "$UPDATE_TIMEOUT_SECS" in
+  ''|*[!0-9]*|0)
+    printf 'fm-tool-group: FM_TOOL_UPDATE_RUN_SECS must be a whole number of seconds above zero\n' >&2
+    exit 2
+    ;;
+esac
+case "$VERSION_TIMEOUT_SECS" in
+  ''|*[!0-9]*|0)
+    printf 'fm-tool-group: FM_TOOL_UPDATE_VERSION_SECS must be a whole number of seconds above zero\n' >&2
+    exit 2
+    ;;
+esac
 
 # The sweep a trigger fires is not a watcher poll. The check's defaults are sized
 # for a watcher that runs it as a direct child and kills it at FM_CHECK_TIMEOUT,

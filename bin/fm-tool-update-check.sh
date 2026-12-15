@@ -214,6 +214,8 @@ record_epoch_now() {
 
 real_epoch() { date +%s; }
 
+CHECK_START=$(real_epoch)
+
 FINDINGS=
 DEADLINE=0
 INCOMPLETE_REPORTED=0
@@ -792,8 +794,24 @@ EOF
 # What stays best effort is the report line: a toast that will not go out must
 # never stop the check from printing it, because that line is the captain's
 # other way of hearing about this.
+# The toast runs after the sweep, so it is given only the room the watcher's own
+# kill bound still leaves, less the same rounding and kill grace the sweep budget
+# leaves. It is never given more than the toast script's own configured bound.
+# Prints nothing when no room is left.
+notify_toast_secs() {
+  local room cap
+  room=$((CHECK_TIMEOUT - ($(real_epoch) - CHECK_START) - CLOCK_ROUNDING_SECS - KILL_GRACE_SECS))
+  cap=${FM_WINDOWS_TOAST_TIMEOUT_SECS:-25}
+  case "$cap" in
+    ''|*[!0-9]*|0) cap=25 ;;
+  esac
+  if [ "$room" -gt "$cap" ]; then room=$cap; fi
+  [ "$room" -ge "$PROBE_MIN_SECS" ] || return 0
+  printf '%s\n' "$room"
+}
+
 notify_run() {
-  local now content group tools behind_set last_epoch last_set title body
+  local now content group tools behind_set last_epoch last_set title body toast_secs
   [ -n "$BEHIND" ] || { notify_record_write ''; return 0; }
   notify_record_read
   now=$(record_epoch_now)
@@ -819,7 +837,9 @@ notify_run() {
     fi
     title="$group updates available"
     body="behind: $(printf '%s' "$tools" | tr '\n' ' ')"
-    if [ -x "$TOAST_BIN" ] && "$TOAST_BIN" "$title" "$body" >/dev/null 2>&1; then
+    toast_secs=$(notify_toast_secs)
+    if [ -n "$toast_secs" ] && [ -x "$TOAST_BIN" ] \
+      && FM_WINDOWS_TOAST_TIMEOUT_SECS=$toast_secs "$TOAST_BIN" "$title" "$body" >/dev/null 2>&1; then
       content="${content}group=$group epoch=$now behind=$behind_set
 "
     fi

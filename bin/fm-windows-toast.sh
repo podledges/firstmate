@@ -38,7 +38,7 @@ TOAST_TIMEOUT_SECS=${FM_WINDOWS_TOAST_TIMEOUT_SECS:-25}
 
 # The registered application identifier for Windows PowerShell: the Start Menu
 # folder GUID followed by the shortcut path Windows installs by default.
-TOAST_AUMID=${FM_WINDOWS_TOAST_AUMID:-'{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'}
+TOAST_AUMID='{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
 
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
@@ -54,7 +54,6 @@ reason on stderr when the Windows side cannot be reached, and never reports an
 unsent toast as sent.
 
 Environment:
-  FM_WINDOWS_TOAST_AUMID          Windows application identifier to attribute the toast to.
   FM_WINDOWS_TOAST_TIMEOUT_SECS   Bound on the PowerShell call (default 25).
 EOF
 }
