@@ -140,7 +140,10 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-check-register.sh`   | Bind an intentional custom watcher check to its current bytes                       |
 | `fm-check-unregister.sh` | Retire a custom watcher check and its trust binding by validated task id            |
 | `fm-check-lib.sh`        | Validate custom-check registrations and prepare private execution snapshots          |
-| `fm-tool-update-check.sh` | Report watched tooling with an update available, and updates installed but left inert by PATH order |
+| `fm-tool-update-check.sh` | Report watched tooling with an update available, and updates installed but left inert by PATH order, and raise the Windows notification for a behind group |
+| `fm-tool-registry-lib.sh` | Single reader and validator of `config/watched-tools.json` for the check and the group command |
+| `fm-tool-group.sh`       | Update a named group of watched tools without per-tool approval, run one trigger-fired scan, and install the systemd triggers |
+| `fm-windows-toast.sh`    | Raise one Windows toast from WSL and exit 0 only when PowerShell reported it shown |
 | `fm-startup-growth-check.sh` | Daily metadata-only growth check for startup memory and tracked startup/instruction surfaces |
 | `fm-pr-lib.sh`           | Own canonical task and PR validation plus private atomic PR-poll publication, merge-notification identity, and retirement |
 | `fm-pr-poll.sh`          | Provide the byte-static watcher program for validated pull-request, merge-request, and Gerrit-change poll sidecars |

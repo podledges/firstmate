@@ -1558,6 +1558,7 @@ A group is what the notification and the one-command update act on, and grouping
 - A tool with no `update.run` is skipped by name with that reason, because guessing an update mechanism is how a version manager's copy gets clobbered into the `update not in effect` state this check exists to catch.
 - A skip and a failure are different outcomes. A tool with no update mechanism is a deliberate choice of the registry, so it is counted and named as a skip and never makes the run exit non-zero; a tool whose update, restart, or verification was attempted and did not succeed is a failure.
 - A tool whose `git.repo` resolves to this firstmate installation is refused: `/updatefirstmate` owns updating firstmate and has guards this command does not. That is a misconfigured registry rather than a design choice, so it counts as a failure.
+- `FM_TOOL_UPDATE_RUN_SECS` (default 600) bounds one tool's update or restart command and `FM_TOOL_UPDATE_VERSION_SECS` (default 15) bounds one version read or verification; each must be a whole number above zero or the command refuses to run.
 - The summary line always says how many tools were skipped, so a group that is mostly detect-and-notify-only stays visible rather than passing silently.
 - Exit status is 0 when every tool was updated, already current, or skipped, and 1 when any tool failed or was refused.
 
@@ -1573,6 +1574,7 @@ When a sweep finds a grouped tool behind, the check raises one Windows toast nam
 - A check failure is reported but never notified: not knowing what a copy is cannot be presented as an update waiting to be installed.
 - `state/.tool-updates-notify` holds one line per outstanding group, and `disarm` removes it.
 - Only a toast the Windows side reported as shown starts the 24-hour interval. A toast that could not be raised is retried on the next sweep rather than buying a day of silence nothing was heard for.
+- The toast is given only the time the watcher's check timeout still leaves after the sweep, so a slow Windows side cannot get the check killed before the notification is recorded.
 - The report line is what stays best effort: a Windows side that is absent or refusing never costs it.
 
 **Triggers**
