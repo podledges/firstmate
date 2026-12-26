@@ -14,15 +14,15 @@
 # restart of the host: the Herdr server of that session, and the worker that
 # runs normal fm-on commands. On darwin they are two Firstmate-owned Aqua launch
 # agents; on Linux two systemd services, whose ownership rule is in the header
-# of bin/fm-remote-job-lib.sh. On darwin, that Herdr
-# agent runs bin/fm-remote-herdr-guard.sh through the remote account's login
-# shell (`-l -c`) so the server inherits the account's own environment; the
-# gui/<uid> launchd domain it is bootstrapped into, not the shell, is what
-# gives the server and its panes the Aqua audit session and login-keychain
-# access. The guard execs the server in the foreground under launchd, leaves an
-# Aqua-born server alone, and takes the session over from a server born
-# outside that session (an SSH remote attach wins the socket at boot), because
-# such a server's panes cannot read the login keychain;
+# of bin/fm-remote-job-lib.sh. On darwin, that Herdr agent runs
+# bin/fm-remote-herdr-guard.sh through the remote account's login shell
+# (`-l -c`) so the server inherits the account's own environment; the gui/<uid>
+# launchd domain it is bootstrapped into, not the shell, is what gives the
+# server and its panes the Aqua audit session and login-keychain access. The
+# guard execs the server in the foreground under launchd, leaves an Aqua-born
+# server alone, and takes the session over from a server born outside that
+# session (an SSH remote attach wins the socket at boot), because such a
+# server's panes cannot read the login keychain;
 # bin/fm-remote-herdr-owner-lib.sh owns that birth test. Doctor remains
 # invokable over the plain-SSH bootstrap path to inspect and repair that worker.
 # SSH cannot create an Aqua session, so a host with no GUI login is a human
@@ -50,11 +50,11 @@
 # --fix is idempotent and closes only automatable gaps: it writes and reloads
 # both Firstmate-owned Aqua agents, or restarts both Linux services and writes
 # them first where the host does not declare them, removes a user unit that a
-# declared system unit replaces, recreates the entrypoint symlink, and may add an owned ~/.local/bin
-# wrapper for a required tool it can discover under nvm, asdf, or mise. It never
-# installs packages, creates a login session, turns on lingering, writes an auto-login password,
-# changes FileVault, stores an account password, or replaces a non-Firstmate
-# wrapper; those remain reported gaps.
+# declared system unit replaces, recreates the entrypoint symlink, and may add
+# an owned ~/.local/bin wrapper for a required tool it can discover under nvm,
+# asdf, or mise. It never installs packages, creates a login session, turns on
+# lingering, writes an auto-login password, changes FileVault, stores an account
+# password, or replaces a non-Firstmate wrapper; those remain reported gaps.
 set -eu
 
 # Resolve this script's directory with builtins only: a host missing a required
@@ -209,18 +209,18 @@ herdr_server_owned() {
   fm_remote_herdr_birth_is_aqua "${birth%% *}"
 }
 
-# The Linux service owns the session when its main process holds the session's
-# socket. The kernel's own table answers that, so a server started any other way
-# is never mistaken for it. Reads the unit last loaded into FM_REMOTE_SERVICE_*.
+# The Linux service owns the session when a process of its unit holds the
+# session's socket. The kernel's own table answers that, so a server started any
+# other way is never mistaken for it. Reads the unit last loaded into
+# FM_REMOTE_SERVICE_*.
 herdr_service_owns_server() {
-  local pid=$FM_REMOTE_SERVICE_PID socket inode fd
-  case "$pid" in ''|0|*[!0-9]*) return 1 ;; esac
+  local socket inode holder
   socket=$(herdr_server_status_json | jq -r '.server.socket // empty' 2>/dev/null) || return 1
   [ -n "$socket" ] || return 1
   while read -r inode; do
-    for fd in /proc/"$pid"/fd/*; do
-      [ "$(readlink "$fd" 2>/dev/null)" != "socket:[$inode]" ] || return 0
-    done
+    while IFS=/ read -r _ _ holder _; do
+      ! fm_remote_service_tracks "$holder" || return 0
+    done < <(find /proc/[0-9]*/fd -lname "socket:\[$inode\]" 2>/dev/null)
   done < <(awk -v path="$socket" '$8 == path { print $7 }' /proc/net/unix 2>/dev/null)
   return 1
 }
@@ -443,7 +443,7 @@ check_service_unit() { # <check> <scope> <unit> <text>
   fm_remote_service_load "$scope" "$unit"
   if [ "$replaced" -eq 1 ] && [ -L "$path" ]; then
     record "$check" "human: the symlinked user unit file $path would start beside the system unit $unit" \
-      "remove that symlink where it is managed, then run 'systemctl --user disable --now $unit' on that host"
+      "run 'systemctl --user disable --now $unit' on that host, then remove that symlink where it is managed"
   elif [ "$replaced" -eq 1 ]; then
     record "$check" "fixable: the user unit $unit would start beside the system unit this host declares" \
       "rerun this command with --fix to disable, stop, and remove the user unit"
@@ -480,7 +480,7 @@ check_remote_job_service() {
   pid=
   ! remote_job_existing_state || pid=$(cat "$FM_REMOTE_JOB_STATE/worker.pid" 2>/dev/null || true)
   case "$pid" in ''|*[!0-9]*) pid= ;; *) kill -0 "$pid" 2>/dev/null || pid= ;; esac
-  if [ -n "$pid" ] && fm_remote_job_service_tracks "$pid"; then
+  if [ -n "$pid" ] && fm_remote_service_tracks "$pid"; then
     record remote-job-worker-loaded "ok: the $JOB_SCOPE unit $FM_REMOTE_JOB_UNIT runs the worker (pid $pid)"
   elif service_blocked "$JOB_SCOPE"; then
     record remote-job-worker-loaded "human: $FM_REMOTE_JOB_UNIT does not run the worker" "close the lingering gap first"
@@ -707,7 +707,8 @@ remove_replaced_user_unit() { # <check-to-report-under> <unit>
   local path
   path=$(fm_remote_service_unit_path "${HOME:-}" "$2")
   [ ! -L "$path" ] && user_unit_remains "$2" || return 0
-  fm_remote_service_ctl user disable --now "$2" >/dev/null 2>&1 || true
+  fm_remote_service_ctl user stop "$2" >/dev/null 2>&1 || true
+  fm_remote_service_ctl user disable "$2" >/dev/null 2>&1 || true
   if ! rm -f -- "$path" "${path%/*}/default.target.wants/$2"; then
     fix_report "$1" failed "cannot remove the user unit $2 at $path"
     return 1

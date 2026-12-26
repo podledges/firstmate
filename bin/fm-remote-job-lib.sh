@@ -1616,14 +1616,17 @@ fm_remote_service_describe() { # <system|user> <unit>; its state, for a diagnost
     "${FM_REMOTE_SERVICE_ACTIVE:-unknown}" "${FM_REMOTE_SERVICE_RESULT:-unknown}"
 }
 
-# The unit's main process is the restart supervisor; the lock owner is its child.
-fm_remote_job_service_tracks() { # <pid>
-  local parent
+# A process belongs to the unit last loaded into FM_REMOTE_SERVICE_* when it is
+# the unit's main process or a descendant of it, so a declared unit may wrap its
+# program.
+fm_remote_service_tracks() { # <pid>
+  local pid=$1
   case "$FM_REMOTE_SERVICE_PID" in ''|0|*[!0-9]*) return 1 ;; esac
-  [ "$1" != "$FM_REMOTE_SERVICE_PID" ] || return 0
   fm_remote_job_resolve_system_tools || return 1
-  parent=$("$FM_REMOTE_JOB_PS" -p "$1" -o ppid= 2>/dev/null | tr -d '[:space:]') || return 1
-  [ "$parent" = "$FM_REMOTE_SERVICE_PID" ]
+  while [ "$pid" != "$FM_REMOTE_SERVICE_PID" ]; do
+    pid=$("$FM_REMOTE_JOB_PS" -p "$pid" -o ppid= 2>/dev/null | tr -d '[:space:]') || return 1
+    case "$pid" in ''|0|*[!0-9]*) return 1 ;; esac
+  done
 }
 
 # Runs under the repair mutex, so state is read again here: another caller may
@@ -1644,7 +1647,7 @@ fm_remote_job_repair_service() { # <remote-root> <account-home>
     fi
   fi
   if fm_remote_job_lock_owner_matches_process "$account_home"; then
-    if ! fm_remote_job_service_tracks "$FM_REMOTE_JOB_OWNER_PID"; then
+    if ! fm_remote_service_tracks "$FM_REMOTE_JOB_OWNER_PID"; then
       # A worker from outside the unit holds the queue, and would make the
       # unit's own worker exit.
       fm_remote_job_stop_worker_tree "$FM_REMOTE_JOB_OWNER_PID" || {

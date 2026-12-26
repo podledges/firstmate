@@ -12,10 +12,10 @@
 # FM_HOME, FM_ROOT_OVERRIDE, and FM_REMOTE_JOB_ACTIVE=1, plus
 # FM_REMOTE_JOB_STATE_ROOT when this worker serves an isolated queue. Commands
 # receive their captured stdin and have a 360-second default timeout. Their
-# stdout and stderr are independently constrained to the job library's 1048576-byte bound. A
-# record is marked done only after its bounded outputs and numeric exit status
-# have been committed. The library header owns the exact record fields and
-# lifecycle.
+# stdout and stderr are independently constrained to the job library's
+# 1048576-byte bound. A record is marked done only after its bounded outputs and
+# numeric exit status have been committed. The library header owns the exact
+# record fields and lifecycle.
 #
 # The shared library header owns lane selection, FIFO, and caller-cancellation
 # contracts. This serving loop implements each active lane as a tracked,

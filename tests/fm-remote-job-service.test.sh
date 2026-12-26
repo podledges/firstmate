@@ -100,7 +100,12 @@ stop_unit() {
 }
 case "$verb" in
   enable) touch "$state.enabled"; mkdir -p "$wants"; ln -sf "../$unit" "$wants/$unit" ;;
-  disable) stop_unit; rm -f "$state.enabled" "$wants/$unit" ;;
+  stop) stop_unit ;;
+  disable)
+    [ -e "$HOME/.config/systemd/user/$unit" ] || { echo "Failed to disable unit: Unit $unit does not exist" >&2; exit 1; }
+    case " $* " in *' --now '*) stop_unit ;; esac
+    rm -f "$state.enabled" "$wants/$unit"
+    ;;
   start|restart)
     [ "$scope" = user ] || [ -n "${VIA_SUDO:-}" ] || { echo 'Access denied' >&2; exit 1; }
     [ "$verb" = restart ] || [ -z "$pid" ] || exit 0
@@ -108,9 +113,11 @@ case "$verb" in
     [ ! -f "$state.condition" ] || exit 0
     set -m
     case "$unit" in
-      firstmate-remote-job.service) exec env FM_ROOT_OVERRIDE="$TEST_REPO" "$TEST_REPO/bin/fm-remote-job-worker.sh" ;;
-      *) exec herdr server --session fm-remote ;;
-    esac < /dev/null >> "$FAKE/$unit.log" 2>&1 &
+      firstmate-remote-job.service) program=(env FM_ROOT_OVERRIDE="$TEST_REPO" "$TEST_REPO/bin/fm-remote-job-worker.sh") ;;
+      *) program=(herdr server --session fm-remote) ;;
+    esac
+    [ ! -f "$state.wrapped" ] || program=(bash -c '"$@"; exit' _ "${program[@]}")
+    "${program[@]}" < /dev/null >> "$FAKE/$unit.log" 2>&1 &
     printf '%s\n' "$!" > "$state.pid"
     ;;
 esac
@@ -226,6 +233,24 @@ assert_contains "$out" 'did not start: it is inactive (result: exec-condition)' 
 [ "$SECONDS" -lt 15 ] || fail "a skipped unit was waited for ${SECONDS}s"
 pass "a refused sudo and a skipped unit are reported at once, with no fallback"
 
+new_case
+declare_system_units "$(id -un)"
+touch "$FAKE/system-$JOB.wrapped" "$FAKE/system-$HERDR.wrapped"
+doctor 0 --fix
+assert_contains "$OUT" "check remote-job-worker-loaded=ok: the system unit $JOB runs the worker" "a wrapped worker was not the unit's"
+assert_contains "$OUT" 'check herdr-server=ok:' "a wrapped Herdr server was not the unit's"
+worker=$(cat "$A/.firstmate/remote-job/worker.pid")
+server=$(cat "$FAKE/servers")
+[ "$server" != "$(cat "$FAKE/system-$HERDR.pid")" ] || fail "the Herdr stand-in was not wrapped"
+: > "$LOG"
+doctor 0 --fix
+[ ! -s "$LOG" ] || fail "--fix restarted healthy wrapped services: $(cat "$LOG")"
+[ "$(cat "$A/.firstmate/remote-job/worker.pid")" = "$worker" ] || fail "--fix replaced a wrapped worker"
+kill -0 "$worker" || fail "--fix stopped a wrapped worker"
+[ "$(cat "$FAKE/servers")" = "$server" ] || fail "--fix replaced a wrapped Herdr server"
+kill -0 "$server" || fail "--fix stopped a wrapped Herdr server"
+pass "a declared unit that wraps its program without exec owns it"
+
 # A secondmate home with one recorded endpoint, and a capture of it run as a
 # real worker job, which is what a parent's read does.
 seed_endpoint() {
@@ -307,6 +332,20 @@ for unit in "$JOB" "$HERDR"; do
 done
 pass "--fix removes the user units that declared system units replace"
 
+new_case
+doctor 0 --fix
+old=("$(cat "$FAKE/user-$JOB.pid")" "$(cat "$FAKE/user-$HERDR.pid")")
+rm -f "$UNITS/$JOB" "$UNITS/$HERDR"
+declare_system_units "$(id -un)"
+: > "$LOG"
+doctor 0 --fix
+assert_grep "user stop $JOB" "$LOG" "a running worker unit without its file was not stopped"
+assert_grep "user stop $HERDR" "$LOG" "a running Herdr unit without its file was not stopped"
+for pid in "${old[@]}"; do
+  ! kill -0 "$pid" 2>/dev/null || fail "a replaced user unit is still running (pid $pid)"
+done
+pass "a replaced user unit is stopped even after its file is gone"
+
 mkdir -p "$UNITS/default.target.wants"
 printf '[Unit]\n' > "$UNITS/$JOB"
 ln -s "../$JOB" "$UNITS/default.target.wants/$JOB"
@@ -318,6 +357,7 @@ printf '[Unit]\n' > "$C/managed.service"
 ln -s "$C/managed.service" "$UNITS/$HERDR"
 doctor 1 --fix
 assert_contains "$OUT" "check herdr-service=human: the symlinked user unit file $UNITS/$HERDR" "a symlinked user unit was not a human gap"
+assert_contains "$OUT" "run 'systemctl --user disable --now $HERDR' on that host, then remove that symlink" "the step would remove the file before disabling"
 [ -L "$UNITS/$HERDR" ] || fail "--fix removed a symlinked unit file"
 pass "without a user manager the files are removed, and a symlinked unit is left to a person"
 
