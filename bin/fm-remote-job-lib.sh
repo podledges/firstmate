@@ -71,7 +71,8 @@
 #
 # The worker accepts only a tracked, non-symlink executable named fm-*.sh below
 # its configured FM_ROOT/bin. Every child receives env -i with the composed
-# PATH, HOME, FM_HOME, FM_ROOT_OVERRIDE, and FM_REMOTE_JOB_ACTIVE=1. The PATH
+# PATH, HOME, FM_HOME, FM_ROOT_OVERRIDE, and FM_REMOTE_JOB_ACTIVE=1, plus
+# FM_REMOTE_JOB_STATE_ROOT from a worker that serves an isolated queue. The PATH
 # is intentionally filesystem-discovered rather than login-shell-derived:
 # ~/.local/bin; nvm, asdf, and mise shims/install bins; Nix; Homebrew; and the
 # system tail. No shell startup files are evaluated. Each discovered set is
@@ -90,8 +91,9 @@
 # come back by themselves after the host restarts. fm_remote_service_select
 # picks who runs a unit:
 #   system    the host declares it as a system unit for this account. Firstmate
-#             never writes it, and restarts it with `sudo -n systemctl restart
-#             <unit>`, so the account needs that right without a password.
+#             never writes it, and starts or restarts it with `sudo -n systemctl
+#             start|restart <unit>`, so the account needs those rights without a
+#             password.
 #   user      any other host. Firstmate writes and enables the unit under
 #             ~/.config/systemd/user. The account must have lingering on, or the
 #             unit would stop at logout and not start at boot; without it the
@@ -1465,6 +1467,7 @@ fm_remote_service_load() { # <system|user> <unit>
   local key value
   FM_REMOTE_SERVICE_LOAD='' FM_REMOTE_SERVICE_ACTIVE='' FM_REMOTE_SERVICE_RESULT=''
   FM_REMOTE_SERVICE_PID='' FM_REMOTE_SERVICE_USER='' FM_REMOTE_SERVICE_ENABLED='' FM_REMOTE_SERVICE_RELOAD=''
+  FM_REMOTE_SERVICE_PULLED=''
   while IFS='=' read -r key value; do
     case "$key" in
       LoadState) FM_REMOTE_SERVICE_LOAD=$value ;;
@@ -1474,9 +1477,11 @@ fm_remote_service_load() { # <system|user> <unit>
       User) FM_REMOTE_SERVICE_USER=$value ;;
       UnitFileState) FM_REMOTE_SERVICE_ENABLED=$value ;;
       NeedDaemonReload) FM_REMOTE_SERVICE_RELOAD=$value ;;
+      WantedBy|RequiredBy) FM_REMOTE_SERVICE_PULLED+=$value ;;
     esac
   done < <(fm_remote_service_ctl "$1" show \
-    -p LoadState -p ActiveState -p Result -p MainPID -p User -p UnitFileState -p NeedDaemonReload "$2" 2>/dev/null)
+    -p LoadState -p ActiveState -p Result -p MainPID -p User -p UnitFileState -p NeedDaemonReload \
+    -p WantedBy -p RequiredBy "$2" 2>/dev/null)
 }
 
 # Set FM_REMOTE_SERVICE_SCOPE as the header describes, and load the unit there.
@@ -1581,21 +1586,22 @@ fm_remote_service_install() { # <account-home> <unit> <text>
   fi
 }
 
-# restart also starts a stopped unit, so it is the only verb needed. systemctl
-# succeeds for a unit whose start condition said no, so the state decides.
-fm_remote_service_restart() { # <system|user> <unit>
-  local scope=$1 unit=$2 out sudo_bin systemctl_bin rc=0
+# restart also starts a stopped unit; start leaves one that another caller is
+# bringing up alone. systemctl succeeds for a unit whose start condition said no,
+# so the state decides.
+fm_remote_service_restart() { # <system|user> <unit> [start]
+  local scope=$1 unit=$2 verb=${3:-restart} out sudo_bin systemctl_bin rc=0
   if [ "$scope" = user ] || [ "$(id -u)" = 0 ]; then
-    out=$(fm_remote_service_ctl "$scope" restart "$unit" 2>&1) || rc=$?
+    out=$(fm_remote_service_ctl "$scope" "$verb" "$unit" 2>&1) || rc=$?
   else
     systemctl_bin=$(fm_remote_job_operator_tool systemctl) || return 1
     sudo_bin=$(fm_remote_job_operator_tool sudo) || sudo_bin=sudo
     # NixOS keeps the sudo that works apart from the copy in the system profile.
     case "$sudo_bin" in /run/current-system/sw/bin/sudo) sudo_bin=/run/wrappers/bin/sudo ;; esac
-    out=$("$sudo_bin" -n "$systemctl_bin" restart "$unit" 2>&1) || rc=$?
+    out=$("$sudo_bin" -n "$systemctl_bin" "$verb" "$unit" 2>&1) || rc=$?
   fi
   if [ "$rc" -ne 0 ]; then
-    FM_REMOTE_JOB_ERROR="could not restart the $scope unit $unit: ${out:-no diagnostic}"
+    FM_REMOTE_JOB_ERROR="could not $verb the $scope unit $unit: ${out:-no diagnostic}"
     return 1
   fi
   fm_remote_service_load "$scope" "$unit"

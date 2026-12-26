@@ -49,7 +49,8 @@
 #
 # --fix is idempotent and closes only automatable gaps: it writes and reloads
 # both Firstmate-owned Aqua agents, or restarts both Linux services and writes
-# them first where the host does not declare them, recreates the entrypoint symlink, and may add an owned ~/.local/bin
+# them first where the host does not declare them, removes a user unit that a
+# declared system unit replaces, recreates the entrypoint symlink, and may add an owned ~/.local/bin
 # wrapper for a required tool it can discover under nvm, asdf, or mise. It never
 # installs packages, creates a login session, turns on lingering, writes an auto-login password,
 # changes FileVault, stores an account password, or replaces a non-Firstmate
@@ -421,19 +422,39 @@ check_lingering() {
   record lingering "ok: this account's services start at boot and outlive its logins"
 }
 
+# A host that declares a system unit may still hold the user unit of the same
+# name, which would start beside it at boot.
+user_unit_remains() { # <unit>
+  local path
+  path=$(fm_remote_service_unit_path "${HOME:-}" "$1")
+  fm_remote_service_load user "$1"
+  case "$FM_REMOTE_SERVICE_ENABLED:$FM_REMOTE_SERVICE_ACTIVE" in
+    enabled*|*:active|*:activating) return 0 ;;
+  esac
+  [ -e "$path" ] || [ -L "$path" ] || [ -L "${path%/*}/default.target.wants/$1" ]
+}
+
 # Record whether a unit is the right one and starts at boot. <text> is the unit
 # file Firstmate would write, and is empty when it cannot be written.
 check_service_unit() { # <check> <scope> <unit> <text>
-  local check=$1 scope=$2 unit=$3 text=$4
+  local check=$1 scope=$2 unit=$3 text=$4 path replaced=0
+  path=$(fm_remote_service_unit_path "${HOME:-}" "$unit")
+  [ "$scope" != system ] || ! user_unit_remains "$unit" || replaced=1
   fm_remote_service_load "$scope" "$unit"
-  if [ "$scope" = system ]; then
+  if [ "$replaced" -eq 1 ] && [ -L "$path" ]; then
+    record "$check" "human: the symlinked user unit file $path would start beside the system unit $unit" \
+      "remove that symlink where it is managed, then run 'systemctl --user disable --now $unit' on that host"
+  elif [ "$replaced" -eq 1 ]; then
+    record "$check" "fixable: the user unit $unit would start beside the system unit this host declares" \
+      "rerun this command with --fix to disable, stop, and remove the user unit"
+  elif [ "$scope" = system ]; then
     if [ "$FM_REMOTE_SERVICE_LOAD" != loaded ]; then
       record "$check" "human: this host's system unit $unit cannot be used (${FM_REMOTE_SERVICE_LOAD:-no answer})" \
         "repair $unit in that host's system configuration"
       return 0
     fi
-    case "$FM_REMOTE_SERVICE_ENABLED" in
-      enabled|static|generated) record "$check" "ok: this host declares the system unit $unit" ;;
+    case "$FM_REMOTE_SERVICE_ENABLED:$FM_REMOTE_SERVICE_PULLED" in
+      enabled:*|static:?*|generated:?*) record "$check" "ok: this host declares the system unit $unit" ;;
       *)
         record "$check" "human: this host's system unit $unit does not start at boot (${FM_REMOTE_SERVICE_ENABLED:-unknown})" \
           "enable $unit in that host's system configuration"
@@ -680,8 +701,24 @@ repair_required_wrappers() {
   done
 }
 
+# Disable, stop, and remove the user unit a system unit replaces. The files are
+# removed even when no user manager answers, so nothing starts them at boot.
+remove_replaced_user_unit() { # <check-to-report-under> <unit>
+  local path
+  path=$(fm_remote_service_unit_path "${HOME:-}" "$2")
+  [ ! -L "$path" ] && user_unit_remains "$2" || return 0
+  fm_remote_service_ctl user disable --now "$2" >/dev/null 2>&1 || true
+  if ! rm -f -- "$path" "${path%/*}/default.target.wants/$2"; then
+    fix_report "$1" failed "cannot remove the user unit $2 at $path"
+    return 1
+  fi
+  fm_remote_service_ctl user daemon-reload >/dev/null 2>&1 || true
+  fix_report "$1" applied "removed the user unit $2 that the system unit replaces"
+}
+
 fix_remote_job_worker() {
   local what=$FM_REMOTE_JOB_LABEL
+  [ "$JOB_SCOPE" != system ] || remove_replaced_user_unit remote-job-worker "$FM_REMOTE_JOB_UNIT" || return 1
   [ "$JOB_SCOPE" = detached ] || what="the $JOB_SCOPE unit $FM_REMOTE_JOB_UNIT"
   if fm_remote_job_ensure_worker "$FM_ROOT" "${HOME:-}" service; then
     [ "$FM_REMOTE_JOB_REPAIRED" -eq 0 ] || fix_report remote-job-worker applied "installed or reloaded $what"
@@ -954,6 +991,7 @@ wait_for_herdr_server() {
 # a server the service already runs is left alone, panes included.
 fix_herdr_service() {
   local i=0 text
+  [ "$HERDR_SCOPE" != system ] || remove_replaced_user_unit herdr-service "$FM_REMOTE_HERDR_UNIT" || return 1
   if [ "$HERDR_SCOPE" = user ]; then
     text=$(render_herdr_unit) || return 1
     if ! fm_remote_service_install "${HOME:-}" "$FM_REMOTE_HERDR_UNIT" "$text"; then

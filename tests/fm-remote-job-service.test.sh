@@ -47,10 +47,11 @@ new_case() {
 
   cat > "$B/loginctl" <<'SH'
 #!/usr/bin/env bash
-cat "$FAKE/linger"
+cat "${0%/home/.local/bin/*}/systemd/linger"
 SH
   cat > "$B/sudo" <<'SH'
 #!/usr/bin/env bash
+C=${0%/home/.local/bin/*} FAKE=${0%/home/.local/bin/*}/systemd LOG=${0%/home/.local/bin/*}/calls.log
 [ "$1" = -n ] && [ ! -e "$FAKE/sudo-denied" ] || { echo 'sudo: a password is required' >&2; exit 1; }
 shift
 printf 'sudo %s\n' "$(basename "$1") ${*:2}" >> "$LOG"
@@ -58,8 +59,10 @@ VIA_SUDO=1 exec "$@"
 SH
   cat > "$B/systemctl" <<'SH'
 #!/usr/bin/env bash
+FAKE=${0%/home/.local/bin/*}/systemd LOG=${0%/home/.local/bin/*}/calls.log
 scope=system
 if [ "$1" = --user ]; then scope=user; shift; fi
+[ "$scope" = system ] || [ ! -e "$FAKE/no-user-manager" ] || exit 1
 verb=$1
 unit=${!#}
 state="$FAKE/$scope-$unit"
@@ -69,9 +72,10 @@ case "$verb" in
   show-environment) exit 0 ;;
   daemon-reload) touch "$FAKE/reloaded"; exit 0 ;;
   show)
-    load=not-found enabled='' user=''
+    load=not-found enabled='' user='' wanted=''
     if [ "$scope" = system ] && [ -f "$state.declared" ]; then
       load=loaded enabled=enabled user=$(cat "$state.declared")
+      [ ! -f "$state.static" ] || { enabled=static wanted=$(cat "$state.static"); }
     elif [ "$scope" = user ] && [ -f "$HOME/.config/systemd/user/$unit" ]; then
       load=loaded enabled=disabled
       [ ! -f "$state.enabled" ] || enabled=enabled
@@ -80,21 +84,27 @@ case "$verb" in
     [ -z "$pid" ] || active=active
     [ ! -f "$state.condition" ] || result=exec-condition
     printf '%s\n' "LoadState=$load" "ActiveState=$active" "Result=$result" "MainPID=${pid:-0}" \
-      "User=$user" "UnitFileState=$enabled" NeedDaemonReload=no
+      "User=$user" "UnitFileState=$enabled" NeedDaemonReload=no "WantedBy=$wanted" RequiredBy=
     exit 0
     ;;
 esac
 printf '%s %s %s\n' "$scope" "$verb" "$unit" >> "$LOG"
+wants="$HOME/.config/systemd/user/default.target.wants"
+stop_unit() {
+  if [ -n "$pid" ]; then
+    kill -TERM "$pid"
+    for _ in $(seq 1 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done
+    kill -KILL -- "-$pid" 2>/dev/null
+  fi
+  rm -f "$state.pid"
+}
 case "$verb" in
-  enable) touch "$state.enabled" ;;
-  restart)
+  enable) touch "$state.enabled"; mkdir -p "$wants"; ln -sf "../$unit" "$wants/$unit" ;;
+  disable) stop_unit; rm -f "$state.enabled" "$wants/$unit" ;;
+  start|restart)
     [ "$scope" = user ] || [ -n "${VIA_SUDO:-}" ] || { echo 'Access denied' >&2; exit 1; }
-    if [ -n "$pid" ]; then
-      kill -TERM "$pid"
-      for _ in $(seq 1 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done
-      kill -KILL -- "-$pid" 2>/dev/null
-    fi
-    rm -f "$state.pid"
+    [ "$verb" = restart ] || [ -z "$pid" ] || exit 0
+    stop_unit
     [ ! -f "$state.condition" ] || exit 0
     set -m
     case "$unit" in
@@ -108,7 +118,8 @@ SH
   cat > "$B/herdr" <<'SH'
 #!/usr/bin/env python3
 import json, os, socket, sys
-path = os.path.join(os.environ["FAKE"], "h.sock")
+fake = os.path.abspath(__file__).rsplit("/home/.local/bin/", 1)[0] + "/systemd"
+path = fake + "/h.sock"
 def ask(message):
     c = socket.socket(socket.AF_UNIX); c.connect(path); c.sendall(message); c.recv(9); c.close()
 try:
@@ -124,6 +135,7 @@ elif args[0] == "server":
     if running: sys.exit("error: herdr server is already running")
     if os.path.exists(path): os.unlink(path)
     listener = socket.socket(socket.AF_UNIX); listener.bind(path); listener.listen(9)
+    with open(fake + "/servers", "a") as servers: servers.write("%d\n" % os.getpid())
     while True:
         c, _ = listener.accept(); message = c.recv(9); c.sendall(b"ok"); c.close()
         if message == b"stop": os.unlink(path); break
@@ -213,6 +225,101 @@ out=$(ensure) && fail "a unit whose start condition said no was reported ready"
 assert_contains "$out" 'did not start: it is inactive (result: exec-condition)' "the skipped unit was not named"
 [ "$SECONDS" -lt 15 ] || fail "a skipped unit was waited for ${SECONDS}s"
 pass "a refused sudo and a skipped unit are reported at once, with no fallback"
+
+# A secondmate home with one recorded endpoint, and a capture of it run as a
+# real worker job, which is what a parent's read does.
+seed_endpoint() {
+  mkdir -p "$C/project/bin" "$C/project/state/parent-route"
+  printf 'mate\n' > "$C/project/.fm-secondmate-home"
+  : > "$C/project/AGENTS.md"
+  printf '%s\n' window=fm-remote:w1:p1 "worktree=$C/project" "project=$C/project" backend=herdr \
+    endpoint_task_id=mate herdr_session=fm-remote herdr_workspace_id=w1 herdr_tab_id=w1:t1 \
+    herdr_pane_id=w1:p1 > "$C/project/state/parent-route/mate.meta"
+}
+
+capture_job() { # [env assignment...]
+  # shellcheck disable=SC2016 # Expanded by the inner shell.
+  in_account env "$@" bash -c '. "$1/bin/fm-remote-job-lib.sh"
+    fm_remote_job_stage "$HOME" "$1" "$2" fm-remote-secondmate-control.sh capture mate < /dev/null > /dev/null || { echo "$FM_REMOTE_JOB_ERROR"; exit 1; }
+    fm_remote_job_wait "$HOME" "$FM_REMOTE_JOB_ID" || { echo "$FM_REMOTE_JOB_ERROR"; exit 1; }
+    cat "$FM_REMOTE_JOB_STDERR"
+    exit "$FM_REMOTE_JOB_EXIT"' _ "$ROOT" "$C/project" 2>&1
+}
+
+new_case
+declare_system_units "$(id -un)"
+doctor 0 --fix
+seed_endpoint
+kill -KILL -- "-$(cat "$FAKE/system-$HERDR.pid")"
+: > "$LOG"
+: > "$FAKE/servers"
+out=$(capture_job) || fail "a capture with the Herdr unit stopped failed: $out"
+assert_grep "sudo systemctl start $HERDR" "$LOG" "a worker job did not start the Herdr unit"
+assert_no_grep restart "$LOG" "a worker job restarted a service"
+[ "$(cat "$FAKE/servers")" = "$(cat "$FAKE/system-$HERDR.pid")" ] || fail "a Herdr server runs outside its unit: $(cat "$FAKE/servers")"
+kill -KILL -- "-$(cat "$FAKE/system-$HERDR.pid")"
+touch "$FAKE/sudo-denied"
+: > "$FAKE/servers"
+out=$(capture_job) || true
+assert_contains "$out" "could not start the system unit $HERDR: sudo: a password is required" "the refused start was not named"
+[ ! -s "$FAKE/servers" ] || fail "a server was started after its unit was refused"
+pass "a worker job starts the stopped Herdr unit and never a server of its own"
+
+new_case
+seed_endpoint
+stray env FM_REMOTE_JOB_STATE_ROOT="$C/jobs" "$ROOT/bin/fm-remote-job-worker.sh"
+for _ in $(seq 1 200); do
+  [ -f "$C/jobs/worker.ready" ] && break
+  sleep 0.05
+done
+capture_job FM_REMOTE_JOB_STATE_ROOT="$C/jobs" FM_REMOTE_JOB_TIMEOUT=5 > /dev/null || true
+[ ! -s "$LOG" ] || fail "a job from an isolated queue reached systemd: $(cat "$LOG")"
+[ -s "$FAKE/servers" ] || fail "an isolated queue did not start its own Herdr server"
+pass "a job from an isolated queue never reaches the account's services"
+
+new_case
+declare_system_units "$(id -un)"
+printf '' > "$FAKE/system-$HERDR.static"
+doctor 1 --fix
+assert_contains "$OUT" "check herdr-service=human: this host's system unit $HERDR does not start at boot (static)" "a static unit nothing pulls in passed"
+printf 'multi-user.target\n' > "$FAKE/system-$HERDR.static"
+doctor 0
+pass "a static system unit counts as starting at boot only when another unit pulls it in"
+
+# --- user units a system unit replaces ---------------------------------------
+
+new_case
+doctor 0 --fix
+declare_system_units "$(id -un)"
+: > "$LOG"
+doctor 1
+assert_contains "$OUT" "check remote-job-worker=fixable: the user unit $JOB would start beside" "a replaced worker unit passed"
+assert_contains "$OUT" "check herdr-service=fixable: the user unit $HERDR would start beside" "a replaced Herdr unit passed"
+[ ! -s "$LOG" ] || fail "a read-only doctor run changed a service: $(cat "$LOG")"
+doctor 0 --fix
+for unit in "$JOB" "$HERDR"; do
+  assert_absent "$UNITS/$unit" "the replaced user unit $unit was not removed"
+  assert_absent "$UNITS/default.target.wants/$unit" "the replaced user unit $unit is still enabled"
+  removed=$(grep -n -m1 -F "user disable $unit" "$LOG" | cut -d: -f1)
+  restarted=$(grep -n -m1 -F "sudo systemctl restart $unit" "$LOG" | cut -d: -f1)
+  [ -n "$removed" ] && [ -n "$restarted" ] && [ "$removed" -lt "$restarted" ] \
+    || fail "$unit was not disabled before the system unit restarted: $(cat "$LOG")"
+done
+pass "--fix removes the user units that declared system units replace"
+
+mkdir -p "$UNITS/default.target.wants"
+printf '[Unit]\n' > "$UNITS/$JOB"
+ln -s "../$JOB" "$UNITS/default.target.wants/$JOB"
+touch "$FAKE/no-user-manager"
+doctor 0 --fix
+assert_absent "$UNITS/$JOB" "without a user manager the replaced unit file stayed"
+assert_absent "$UNITS/default.target.wants/$JOB" "without a user manager the replaced unit stayed enabled"
+printf '[Unit]\n' > "$C/managed.service"
+ln -s "$C/managed.service" "$UNITS/$HERDR"
+doctor 1 --fix
+assert_contains "$OUT" "check herdr-service=human: the symlinked user unit file $UNITS/$HERDR" "a symlinked user unit was not a human gap"
+[ -L "$UNITS/$HERDR" ] || fail "--fix removed a symlinked unit file"
+pass "without a user manager the files are removed, and a symlinked unit is left to a person"
 
 # --- a host that does not ----------------------------------------------------
 

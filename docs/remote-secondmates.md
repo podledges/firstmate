@@ -300,11 +300,17 @@ Who owns them depends on the host:
 
 | Host | What Firstmate does |
 | --- | --- |
-| Declares them as system units that run as the remote account | Restarts them with `sudo -n systemctl restart <unit>`, and never writes them. |
+| Declares them as system units that run as the remote account | Starts and restarts them with `sudo -n systemctl start\|restart <unit>`, and never writes them. |
 | Any other Linux host | Writes and enables them as user units under `~/.config/systemd/user/`. |
 
-A host that declares the units must start them at boot and let the account run that one `sudo` command for each unit without a password.
+A host that declares the units must start them at boot and let the account run those `sudo` commands for each unit without a password.
+A declared unit counts as starting at boot when it is `enabled`, or when it is `static` or `generated` and another unit wants or requires it.
 The worker unit must run `bin/fm-remote-job-worker.sh` from the route's `root:`.
+
+A user unit of the same name left from before the host declared the units is a `fixable:` gap, and `--fix` disables, stops, and removes it.
+A symlinked user unit file is never touched and stays a `human:` gap.
+
+Any command that finds the `fm-remote` server stopped starts its service and waits for it, and never starts a server of its own.
 
 User units need lingering, because without it they stop at logout and do not start at boot.
 Firstmate does not turn it on; run this once on the host:
