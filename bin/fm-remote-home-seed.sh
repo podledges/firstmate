@@ -243,6 +243,14 @@ set +e
 fm_remote_readiness_ensure "$SCRIPT_DIR" "$ID"
 PREFLIGHT_RC=$?
 set -e
+# Nothing ran on a host its owner has not lent, so undo the route and wait.
+defer_seed() { # <refusal-output>
+  restore_registry_and_brief
+  fm_host_unavailable_parse "$1"
+  echo "deferred: nothing was provisioned on $HOST: $(fm_host_unavailable_phrase); seed it again once that host is lent" >&2
+  exit 75
+}
+[ "$PREFLIGHT_RC" -ne "$FM_HOST_UNAVAILABLE_EXIT" ] || defer_seed "$FM_REMOTE_READINESS_OUT"
 if [ "$PREFLIGHT_RC" -ne 0 ]; then
   if [ "$PREFLIGHT_RC" -ne 255 ]; then
     restore_registry_and_brief
@@ -258,6 +266,7 @@ set +e
 PROVISION_OUT=$("$SCRIPT_DIR/fm-on.sh" --stdin "$ID" fm-remote-home-provision.sh < "$TMP/manifest" 2>&1)
 PROVISION_RC=$?
 set -e
+[ "$PROVISION_RC" -ne "$FM_HOST_UNAVAILABLE_EXIT" ] || defer_seed "$PROVISION_OUT"
 if [ "$PROVISION_RC" -ne 0 ]; then
   if [ "$PROVISION_RC" -ne 255 ]; then
     restore_registry_and_brief

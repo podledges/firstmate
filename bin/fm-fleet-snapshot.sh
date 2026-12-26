@@ -100,6 +100,8 @@
 #     schemas; a live ledger or cached copy missing either declaration or declaring
 #     an unsupported version is unavailable even when it contains no captain holds.
 #     These schemas also accept v1 summaries from older producers.
+#     host_availability is null, or {effective,reason,detail} while a remote
+#     home's host is not lent to Firstmate; that home's task carries it too.
 #   secondmate_landed: {records[],truncated[],unreadable[],partial[]} - the
 #     compatibility landed-work roll-up derived from secondmate_current. Readable
 #     structured homes are partial, not unreadable, when an unavailable child state
@@ -224,6 +226,8 @@ esac
 # shellcheck source=bin/fm-timeout-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-timeout-lib.sh"  # fm_run_timed: the shared hard bound
+# shellcheck source=bin/fm-host-availability-lib.sh
+. "$SCRIPT_DIR/fm-host-availability-lib.sh"
 # shellcheck source=bin/fm-landed-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-landed-lib.sh"  # FM_LANDED_JQ_DEFS: the shared landed selector
@@ -1438,6 +1442,7 @@ bounded_collect() {  # <output> <error> <command...>
   shift 2
   "$@" 2> "$error" | LC_ALL=C head -c "$((max_bytes + 1))" > "$output"
   producer_rc=${PIPESTATUS[0]}
+  printf '%s\n' "$producer_rc" > "${output%.fetch}.rc"
   bytes=$(LC_ALL=C wc -c < "$output" | tr -d ' ')
   case "$bytes" in ''|*[!0-9]*) return 1 ;; esac
   [ "$bytes" -le "$max_bytes" ] || return 75
@@ -1814,6 +1819,26 @@ secondmate_current_json() {  # <parent-tasks-json-file> <output-file>
         esac
       fi
     fi
+    # Why this home's host is not lent right now, or null. Read-only: the
+    # remembered note belongs to the callers that act on the host.
+    host_availability=null
+    if [ "$remote" = true ]; then
+      collection_slot=$(jq -r --arg id "$id" 'select(.id == $id) | .slot' "$SNAPSHOT_COLLECT_DIR/manifest.jsonl" 2>/dev/null | head -1)
+      collection_rc=$(cat "$SNAPSHOT_COLLECT_DIR/$collection_slot.rc" 2>/dev/null || true)
+      host_closed=0
+      case "$collection_rc" in
+        "$FM_HOST_UNAVAILABLE_EXIT")
+          fm_host_unavailable_parse "$(cat "$SNAPSHOT_COLLECT_DIR/$collection_slot.fetch.err" 2>/dev/null || true)"
+          host_closed=1
+          ;;
+        255|'') ! fm_host_availability_noted_closed "$STATE" "$id" || host_closed=1 ;;
+      esac
+      if [ "$host_closed" -eq 1 ]; then
+        host_availability=$(jq -cn --arg effective "$FM_HOST_AVAILABILITY_EFFECTIVE" \
+          --arg reason "$FM_HOST_AVAILABILITY_REASON" --arg detail "$(fm_host_unavailable_phrase)" \
+          '{effective:$effective,reason:$reason,detail:$detail}') || return 1
+      fi
+    fi
     summary_source=
     summary_age=0
     summary_observed=$SNAPSHOT_NOW
@@ -1876,7 +1901,7 @@ secondmate_current_json() {  # <parent-tasks-json-file> <output-file>
       jq -n \
         --arg id "$id" --arg home "$home" --arg host "$host" --argjson remote "$remote" --arg state "$state" --arg observed "$summary_observed" \
         --arg summary_source "$summary_source" --arg summary_freshness "$summary_freshness" --argjson summary_age "$summary_age" \
-        --arg spawn_gen "$sampled_spawn_gen" \
+        --arg spawn_gen "$sampled_spawn_gen" --argjson host_availability "$host_availability" \
         --argjson registered "$registered" --slurpfile summary "$summary_file" --argjson summary_valid "$summary_valid" --argjson decisions "$decisions" \
         --argjson activities "$activities" --argjson activity_scan "$activity_scan" \
         --argjson reconciliation "$reconciliation" --argjson terminal "$terminal" --argjson contradiction "$contradiction" \
@@ -1884,7 +1909,7 @@ secondmate_current_json() {  # <parent-tasks-json-file> <output-file>
         ($summary[0]) as $summary
         |
         {id:$id,home:$home,host:($host | if . == "" then null else . end),remote:$remote,registered:$registered,
-         spawn_gen:($spawn_gen | if . == "" then null else . end),
+         spawn_gen:($spawn_gen | if . == "" then null else . end),host_availability:$host_availability,
          current:{state:$state,reason:(if $summary_valid then null else "structured home state invalid: " + ($summary.reason // "unknown reason") end)},invalidity:$summary.invalidity,
          reconcile_inventory:$summary.invalidity,
          provenance:{selected:"structured-home",structured_home:$home,summary_source:$summary_source,summary_valid:$summary_valid,
@@ -1912,14 +1937,14 @@ secondmate_current_json() {  # <parent-tasks-json-file> <output-file>
       fi
       jq -n \
         --arg id "$id" --arg home "$home" --arg host "$host" --argjson remote "$remote" --arg reason "$reason" --arg observed "$SNAPSHOT_NOW" \
-        --arg spawn_gen "$sampled_spawn_gen" \
+        --arg spawn_gen "$sampled_spawn_gen" --argjson host_availability "$host_availability" \
         --arg provenance "$provenance" --arg freshness "$freshness" --arg event_raw "$event_raw" --arg event_note "$event_note" \
         --argjson registered "$registered" --argjson event_age "$event_age" --argjson observed_age "$observed_age" --argjson activities "$activities" --argjson activity_scan "$activity_scan" \
         --argjson decisions "$decisions" --argjson terminal "$terminal" --slurpfile summary "$summary_file" --argjson summary_sampled "$summary_sampled" '
         ($summary[0]) as $summary
         |
         {id:$id,home:($home | if . == "" then null else . end),host:($host | if . == "" then null else . end),remote:$remote,registered:$registered,
-         spawn_gen:($spawn_gen | if . == "" then null else . end),
+         spawn_gen:($spawn_gen | if . == "" then null else . end),host_availability:$host_availability,
          current:{state:"unknown",reason:(if $summary_sampled then "structured home state invalid: " + ($summary.reason // "unknown reason") else $reason end)},invalidity:null,
          reconcile_inventory:(if $summary_sampled then $summary.invalidity else null end),
          provenance:{selected:$provenance,structured_home:($home | if . == "" then null else . end),parent_event_role:"fallback-only-not-current"},
@@ -2094,7 +2119,8 @@ jq -n \
      fm_home:$fm_home,
      roots:{fm_root:$fm_root,state:$state,data:$data,config:$config,projects:$projects},
      backlog:$backlog,
-     tasks:($tasks | map(. + {backlog:backlog_by_id(.id)})),
+     tasks:($tasks | map(. as $task | . + {backlog:backlog_by_id(.id),
+       host_availability:([$secondmate_current.records[]? | select(.id == $task.id) | .host_availability][0] // null)})),
      main_inventory:$main_inventory,
      contributions:$contributions[0],
      scout_reports:($scout_reports | map(. + {kind:report_kind(.id)})),

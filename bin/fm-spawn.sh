@@ -195,6 +195,9 @@
 #   A batch reports such a pair as `batch: DEFERRED` and exits 75 when nothing
 #   else failed. A relaunch and a --secondmate spawn are never counted against
 #   capacity.
+#   A remote --secondmate whose host is not lent right now
+#   (bin/fm-host-availability-lib.sh) also prints one `deferred:` line and exits
+#   75, with nothing repaired or launched there.
 #   With no harness arg, a crewmate/scout spawn resolves the CREW harness only when
 #   config/crew-dispatch.json is absent. When that file exists, crewmate/scout
 #   spawns require an explicit harness so firstmate cannot silently skip dispatch
@@ -1019,10 +1022,21 @@ else
   fi
 fi
 
+# A host its owner has not lent runs nothing, so the launch is not a failure: it
+# waits. Exit 75 is this script's existing "deferred" answer to its own caller.
+spawn_remote_deferred() { # <id> <host> <step-exit-status> <step-output>
+  case "$3" in
+    "$FM_HOST_UNAVAILABLE_EXIT") fm_host_availability_note "$STATE" "$1" "$4" || true ;;
+    255) fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$1" || return 1 ;;
+    *) return 1 ;;
+  esac
+  echo "deferred: remote secondmate $1 was not launched on $2: $(fm_host_unavailable_phrase); launch it again once that host is lent" >&2
+}
+
 spawn_remote_secondmate() {
   local id=$1 remote host root home harness positional model effort backend out rc meta tmp
   local remote_backend remote_target remote_harness remote_herdr_session registry_lock remote_lock remote_generation
-  local remote_traceparent remote_recorded_traceparent sm_primary_head sync_out sync_rc
+  local remote_traceparent remote_recorded_traceparent sm_primary_head sync_out sync_rc inherit_err
   local -a launch_args
   id=${POS[0]:-}
   fm_task_id_creation_valid "$id" || {
@@ -1143,6 +1157,7 @@ spawn_remote_secondmate() {
   if [ "$rc" -ne 0 ]; then
     fm_lock_release "$registry_lock" || true
     fm_lock_release "$SPAWN_TASK_LOCK" || true
+    ! spawn_remote_deferred "$id" "$host" "$rc" "$FM_REMOTE_READINESS_OUT" || return 75
     # Summary first, then the doctor's own text: a caller that reports only the
     # first line, such as the startup liveness sweep, must still say something
     # actionable.
@@ -1155,6 +1170,7 @@ spawn_remote_secondmate() {
     [ "$rc" -ne 255 ] || return 255
     return 1
   fi
+  fm_host_availability_note_clear "$STATE" "$id" || true
   # Pre-launch sync, the remote twin of the local-HEAD sync below: this home
   # follows THIS primary's default-branch commit, not the Firstmate copy on that
   # host, so the commit is resolved here and handed over for the host to import
@@ -1185,13 +1201,15 @@ spawn_remote_secondmate() {
     echo "error: remote secondmate $id inheritance generation could not be published" >&2
     return 1
   fi
-  if "$SCRIPT_DIR/fm-remote-inherit-push.sh" "$id" "$remote_generation" >/dev/null; then
-    :
+  if inherit_err=$("$SCRIPT_DIR/fm-remote-inherit-push.sh" "$id" "$remote_generation" 2>&1 >/dev/null); then
+    [ -z "$inherit_err" ] || printf '%s\n' "$inherit_err" >&2
   else
     rc=$?
     fm_lock_release "$remote_lock" || true
     fm_lock_release "$registry_lock" || true
     fm_lock_release "$SPAWN_TASK_LOCK" || true
+    ! spawn_remote_deferred "$id" "$host" "$rc" "$inherit_err" || return 75
+    [ -z "$inherit_err" ] || printf '%s\n' "$inherit_err" >&2
     if [ "$rc" -eq 255 ]; then
       echo "error: remote secondmate $id inheritance completion is unknown; launch refused and route preserved for reconciliation" >&2
     else
@@ -1222,12 +1240,14 @@ spawn_remote_secondmate() {
     fm_lock_release "$remote_lock" || true
     fm_lock_release "$registry_lock" || true
     fm_lock_release "$SPAWN_TASK_LOCK" || true
+    ! spawn_remote_deferred "$id" "$host" "$rc" "$out" || return 75
     [ -z "$out" ] || printf '%s\n' "$out" >&2
     if [ "$rc" -eq 255 ]; then
       echo "error: remote secondmate $id is unavailable or launch completion is unknown; preserved route $host:$home" >&2
     fi
     return "$rc"
   fi
+  fm_host_availability_note_clear "$STATE" "$id" || true
   remote_backend=$(printf '%s\n' "$out" | sed -n 's/^backend=//p' | tail -1)
   remote_target=$(printf '%s\n' "$out" | sed -n 's/^target=//p' | tail -1)
   remote_harness=$(printf '%s\n' "$out" | sed -n 's/^harness=//p' | tail -1)

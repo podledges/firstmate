@@ -17,7 +17,9 @@
 # route report - the same read-back-from-the-endpoint shape bin/fm-spawn.sh
 # already uses when it first records a remote route - and republishes this
 # home's own metadata to match. A failed or refused relaunch leaves this
-# parent's record untouched.
+# parent's record untouched. A host that is not lent right now
+# (bin/fm-host-availability-lib.sh) relaunches nothing: one `deferred:` line,
+# exit 75.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,6 +31,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-host-availability-lib.sh
+. "$SCRIPT_DIR/fm-host-availability-lib.sh"
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
@@ -54,9 +58,16 @@ REMOTE_HOST=$(fm_meta_get "$META" remote_host)
 RELAUNCH_OUT=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
   relaunch "$ID" "$HARNESS" "$MODEL" "$EFFORT" </dev/null 2>&1) || {
   rc=$?
+  if { [ "$rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ] \
+      && { fm_host_availability_note "$STATE" "$ID" "$RELAUNCH_OUT" || true; }; } \
+    || { [ "$rc" -eq 255 ] && fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$ID"; }; then
+    echo "deferred: $ID was not relaunched on $REMOTE_HOST: $(fm_host_unavailable_phrase)" >&2
+    exit 75
+  fi
   printf '%s\n' "$RELAUNCH_OUT" >&2
   exit "$rc"
 }
+fm_host_availability_note_clear "$STATE" "$ID" || true
 printf '%s\n' "$RELAUNCH_OUT"
 
 # The confirmed identity comes from the route block the host prints after a

@@ -25,7 +25,8 @@
 # It does NOT re-read AGENTS.md or nudge secondmates itself - those are LLM /
 # tmux actions the skill performs. The script's job is the safe git mechanics
 # plus a parseable summary telling the caller what to do next:
-#   - one status line per target (updated/already current/skipped)
+#   - one status line per target (updated/already current/skipped, or deferred
+#     for a remote home whose host is not lent)
 #   - reread-firstmate: yes|no    (did the running firstmate's instructions change)
 #   - restart-secondmates: fm-<id>...|none (every live secondmate this pass left
 #     on origin's tip - advanced OR already there - whose recorded runtime can
@@ -74,6 +75,8 @@ SECONDMATES_MD="$FM_HOME/data/secondmates.md"
 . "$SCRIPT_DIR/fm-ff-lib.sh"
 # shellcheck source=bin/fm-secondmate-restart-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-restart-lib.sh"
+# shellcheck source=bin/fm-host-availability-lib.sh
+. "$SCRIPT_DIR/fm-host-availability-lib.sh"
 
 "$SCRIPT_DIR/fm-guard.sh" || true
 
@@ -191,6 +194,7 @@ if [ -f "$SECONDMATES_MD" ]; then
     home=$SECONDMATE_REGISTRY_HOME
     if [ "$SECONDMATE_REGISTRY_REMOTE" -eq 1 ]; then
       if remote_out=$("$SCRIPT_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh update "$id" < /dev/null 2>&1); then
+        fm_host_availability_note_clear "$STATE" "$id" || true
         remote_result=$(printf '%s\n' "$remote_out" | tail -1)
         case "$remote_result" in
           synced:*)
@@ -226,6 +230,9 @@ if [ -f "$SECONDMATES_MD" ]; then
             ;;
           *) echo "remote secondmate $id: skipped on $SECONDMATE_REGISTRY_HOST: malformed update result" >&2 ;;
         esac
+      elif [ "$?" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
+        fm_host_unavailable_parse "$remote_out"
+        echo "remote secondmate $id: deferred on $SECONDMATE_REGISTRY_HOST: $(fm_host_unavailable_phrase); update again once it is lent" >&2
       else
         echo "remote secondmate $id: skipped on $SECONDMATE_REGISTRY_HOST: ${remote_out%%$'\n'*}" >&2
       fi

@@ -60,6 +60,15 @@
 # requested-key batch; an unrelated handoff to that mate refuses until the
 # original batch is retried, so it cannot discard wake intent for work that
 # already moved. No two-phase journal exists.
+# A remote host its owner has not lent (bin/fm-host-availability-lib.sh) takes no
+# handoff. When its last answer was that refusal it is asked again first, and if
+# it is still closed the handoff prints one `deferred:` line, exits 75, and the
+# items stay queued here. When the refusal only comes after staging, the items
+# wait in the outbox, state/.backlog-handoff-<id>.held marks them, and the
+# watcher finishes the delivery once the host is lent again; for a mate not
+# launched yet it finishes at its launch or the next session start. While such a held
+# delivery keeps failing against an open host, the watcher reports it once
+# (bin/fm-send-queue-lib.sh).
 # Every newly durable backlog delivery attempts one marked wake to the receiving
 # endpoint. A local route moves directly into the destination backlog, and a
 # missing or rejected local wake makes that command fail with the move intact so
@@ -94,6 +103,10 @@ MAIN_BACKLOG="$DATA/backlog.md"
 . "$SCRIPT_DIR/fm-public-followup-lib.sh"
 # shellcheck source=bin/fm-pending-reply-lib.sh
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
+# shellcheck source=bin/fm-host-availability-lib.sh
+. "$SCRIPT_DIR/fm-host-availability-lib.sh"
+# shellcheck source=bin/fm-send-queue-lib.sh
+. "$SCRIPT_DIR/fm-send-queue-lib.sh"
 
 RECEIVER_WAKE_MESSAGE='New routed work is in your backlog. Run bin/fm-session-start.sh now, then act on the routed task.'
 
@@ -548,7 +561,8 @@ receiver_wake_clear_confirmed() { # <secondmate-id>
 }
 
 wake_secondmate_receiver() { # <secondmate-id> <correlation-id>
-  local id=$1 corr=$2 meta="$STATE/$1.meta" out rc=0
+  local id=$1 corr=$2 meta="$STATE/$1.meta" out rc=0 failure_file=''
+  [ ! -f "$STATE/.backlog-handoff-$id.held" ] || failure_file="$STATE/.backlog-handoff-$id.host-failure"
   if [ ! -f "$meta" ] || [ -L "$meta" ]; then
     printf 'error: handed off work to secondmate %s, but no live receiver endpoint is recorded; the destination backlog is durable and the receiver was not woken\n' "$id" >&2
     return 1
@@ -558,8 +572,13 @@ wake_secondmate_receiver() { # <secondmate-id> <correlation-id>
     return 1
   }
   out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_ROOT_OVERRIDE="$FM_ROOT" \
-    FM_PENDING_REPLY_EXISTING_CORR="$corr" \
+    FM_PENDING_REPLY_EXISTING_CORR="$corr" FM_SEND_NO_DEFER_QUEUE=1 \
+    FM_SEND_HOST_FAILURE_FILE="$failure_file" \
     "$SCRIPT_DIR/fm-send.sh" "$id" "$RECEIVER_WAKE_MESSAGE" 2>&1) || rc=$?
+  if [ "$rc" -eq 4 ] && fm_host_availability_noted_closed "$STATE" "$id"; then
+    # The wake-pending record is the retry; the marker makes the watcher run it.
+    handoff_mark_held "$id" || true
+  fi
   if [ "$rc" -ne 0 ]; then
     [ -z "$out" ] || printf '%s\n' "$out" >&2
     printf 'error: backlog delivery to secondmate %s succeeded, but its receiver wake failed; retry a tracked remote wake with --resume-pending or a later new handoff, and retry a local wake by rerunning its handoff\n' "$id" >&2
@@ -617,12 +636,49 @@ wake_pending_secondmate_receiver() { # <secondmate-id> [retain-confirmed]
   fi
 }
 
+# The marker lists the held item ids, which outlive the outbox while only the
+# receiver wake is left.
+handoff_mark_held() { # <secondmate-id>
+  local marker="$STATE/.backlog-handoff-$1.held" outbox="$DATA/handoff/$1.outbox.md" items=''
+  [ ! -L "$marker" ] || return 1
+  if [ -f "$outbox" ]; then
+    items=$(awk '/^- \[[ x]\] / { sub(/^- \[[ x]\] +/, ""); sub(/[ \t].*/, ""); print }' "$outbox")
+  fi
+  [ -z "$items" ] && [ -f "$marker" ] || (umask 077; printf '%s\n' "$items" > "$marker")
+}
+
+# Tell the watcher why a held delivery failed against a host that is not closed.
+handoff_failed() { # <secondmate-id> <step-exit-status>
+  [ -f "$STATE/.backlog-handoff-$1.held" ] || return 0
+  (umask 077; printf 'exit %s on %s' "$2" "$(secondmate_registry_field "$REG" "$1" host 2>/dev/null)" \
+    > "$STATE/.backlog-handoff-$1.host-failure") || true
+}
+
+# 0 when a remote step failed because the host is not lent. Marks the delivery
+# held so the watcher finishes it, and says so.
+handoff_held() { # <secondmate-id> <step-exit-status> <step-output>
+  case "$2" in
+    "$FM_HOST_UNAVAILABLE_EXIT")
+      fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$1" || fm_host_unavailable_parse ''
+      ;;
+    255)
+      if ! fm_host_availability_noted_closed "$STATE" "$1"; then
+        case "$3" in *"$FM_HOST_CUT_OFF_PHRASE"*) ;; *) return 1 ;; esac
+        fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$1" || return 1
+      fi
+      ;;
+    *) return 1 ;;
+  esac
+  handoff_mark_held "$1" || return 1
+  echo "deferred: handoff to $1 waits in its outbox: $(fm_host_unavailable_phrase); it is delivered once that host is lent again, or, for a mate not launched yet, at its launch or the next session start" >&2
+}
+
 outbox_item_count() { # <path>
   awk '/^- \[[ x]\] / { count++ } END { print count + 0 }' "$1"
 }
 
 remote_deliver_outbox() { # <secondmate-id> <outbox-path>
-  local id=$1 outbox=$2 remote_rel receive_out snapshot bytes hash generation counter counter_tmp current marker wake_rc=0 wake_state=pending
+  local id=$1 outbox=$2 remote_rel receive_out snapshot bytes hash generation counter counter_tmp current marker wake_rc=0 wake_state=pending step_rc=0 put_err
   [ -f "$outbox" ] && [ ! -L "$outbox" ] || {
     echo "error: pending outbox is unavailable or unsafe: $outbox" >&2
     return 1
@@ -686,19 +742,30 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
       return 1
     }
   remote_rel="state/handoff/$id.outbox.md"
-  if ! "$SCRIPT_DIR/fm-on.sh" --stdin "$id" fm-remote-file.sh put "$remote_rel" 1048576 \
-    "$bytes" "$hash" "$generation" <"$snapshot"; then
+  {
+    put_err=$("$SCRIPT_DIR/fm-on.sh" --stdin "$id" fm-remote-file.sh put "$remote_rel" 1048576 \
+      "$bytes" "$hash" "$generation" <"$snapshot" 2>&1 >&3 3>&-) || step_rc=$?
+  } 3>&1
+  [ -z "$put_err" ] || printf '%s\n' "$put_err" >&2
+  if [ "$step_rc" -ne 0 ]; then
     rm -f -- "$snapshot"
+    ! handoff_held "$id" "$step_rc" "$put_err" || return 75
+    handoff_failed "$id" "$step_rc"
     echo "error: handoff transfer to $id was unavailable or completion is unknown; outbox preserved at $outbox" >&2
     return 1
   fi
   rm -f -- "$snapshot"
-  if ! receive_out=$("$SCRIPT_DIR/fm-on.sh" "$id" fm-backlog-receive.sh \
-    "$remote_rel" "$bytes" "$hash" "$generation" </dev/null 2>&1); then
+  receive_out=$("$SCRIPT_DIR/fm-on.sh" "$id" fm-backlog-receive.sh \
+    "$remote_rel" "$bytes" "$hash" "$generation" </dev/null 2>&1) || step_rc=$?
+  if [ "$step_rc" -ne 0 ]; then
+    ! handoff_held "$id" "$step_rc" "$receive_out" || return 75
+    handoff_failed "$id" "$step_rc"
     [ -z "$receive_out" ] || printf '%s\n' "$receive_out" >&2
     echo "error: handoff receipt by $id was unavailable or completion is unknown; outbox preserved at $outbox" >&2
     return 1
   fi
+  fm_host_availability_note_clear "$STATE" "$id" || true
+  fm_send_queue_recovered "$STATE" "$id" "$STATE/.backlog-handoff-$id." 'the held backlog handoff' || true
   marker="$STATE/.backlog-handoff-$id.wake-pending"
   if [ "$RECEIVER_WAKE_IGNORE_ID" = "$id" ]; then
     wake_state=dropped
@@ -810,6 +877,11 @@ remote_handoff() { # <secondmate-id> <keys...>
       return 1
     done < <(backlog_key_noncanonical_body_lines "$MAIN_BACKLOG" "$key")
   done
+  if [ "${#to_move[@]}" -gt 0 ] && fm_host_availability_noted_closed "$STATE" "$id" \
+    && fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$id"; then
+    echo "deferred: nothing was handed to remote secondmate $id: $(fm_host_unavailable_phrase); still queued here: ${to_move[*]}" >&2
+    return 75
+  fi
   # Do not append a fresh handoff to an older recovery batch. In particular, a
   # confirmed wake can survive when outbox cleanup fails; if new work were
   # staged into that outbox, the old confirmation would suppress the wake for
@@ -818,6 +890,10 @@ remote_handoff() { # <secondmate-id> <keys...>
   if [ "${#to_move[@]}" -gt 0 ] && [ -f "$outbox" ] &&
     [ "$(outbox_item_count "$outbox")" -gt 0 ]; then
     remote_deliver_outbox "$id" "$outbox" || {
+      if [ "$?" -eq 75 ]; then
+        echo "deferred: nothing new was staged for secondmate $id; still queued here: ${to_move[*]}" >&2
+        return 75
+      fi
       echo "error: previous remote handoff for secondmate $id could not be completed; nothing new was staged" >&2
       return 1
     }
@@ -834,7 +910,7 @@ remote_handoff() { # <secondmate-id> <keys...>
   # persist. The outbox is already authoritative in that state, so converge by
   # deleting only duplicates that tasks-axi itself confirms are dependency-safe.
   remove_interrupted_source_duplicates "$outbox" "${requested[@]}" || return 1
-  remote_deliver_outbox "$id" "$outbox" || return 1
+  remote_deliver_outbox "$id" "$outbox" || return $?
   echo "handed off ${#requested[@]} item(s) to remote secondmate $id: ${requested[*]}"
   [ "${#already[@]}" -eq 0 ] || echo "  already staged (recovered): ${already[*]}"
   warn_stale_public_commitments "$id" "${requested[@]}"

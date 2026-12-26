@@ -1054,6 +1054,8 @@ remote_secondmate_teardown() {
   fi
   if [ "$rc" -ne 0 ]; then
     [ -z "$out" ] || printf '%s\n' "$out" >&2
+    [ "$rc" -ne 69 ] || # FM_HOST_UNAVAILABLE_EXIT
+      echo "error: $remote_host is not lent to Firstmate right now, so $ID was not retired; retry once it is" >&2
     if [ "$rc" -eq 255 ]; then
       echo "error: remote retirement completion is unknown; preserving the route and local records for same-host reconciliation" >&2
     elif ! "$SCRIPT_DIR/fm-procevent-remote-reply.sh" arm-locked "$ID" >/dev/null 2>&1; then
@@ -1080,11 +1082,17 @@ remote_secondmate_teardown() {
   grep -vE "^- $ID( |$)" "$SECONDMATE_REG" > "$tmp" || true
   mv -f -- "$tmp" "$SECONDMATE_REG"
   [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
+  # shellcheck source=bin/fm-send-queue-lib.sh
+  (. "$SCRIPT_DIR/fm-send-queue-lib.sh" && fm_send_queue_drop_target "$STATE" "remote:$ID") \
+    || echo "warning: a held request to retired secondmate $ID could not be discarded; inspect $STATE/send-queue" >&2
   status_retire_presentation_task "$STATE" "$ID" || return 1
   fm_backlog_atomic_transition remove "$STATE/$ID.meta" "task record" "$STATE" || return 1
   rm -f -- "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
     "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" \
-    "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID"
+    "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
+    "$STATE/.host-availability-$ID" "$STATE/.backlog-handoff-$ID.held" \
+    "$STATE/.backlog-handoff-$ID.host-failure" "$STATE/.backlog-handoff-$ID.failing-since" \
+    "$STATE/.backlog-handoff-$ID.blocked-key"
   printf 'teardown %s complete (remote %s:%s)\n' "$ID" "$remote_host" "$remote_home"
   return 0
 }

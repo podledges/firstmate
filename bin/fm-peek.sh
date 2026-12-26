@@ -30,8 +30,14 @@ if [ -n "$REMOTE_META" ] && [ -n "$(fm_meta_get "$REMOTE_META" remote_host)" ]; 
   REMOTE_HOST=$(fm_meta_get "$REMOTE_META" remote_host)
   case "$N" in ''|*[!0-9]*|0) N=40 ;; esac
   [ "$N" -le 100 ] || N=100
-  if ! FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-on.sh" "$REMOTE_ID" \
-    fm-remote-secondmate-control.sh capture "$REMOTE_ID" "$N" < /dev/null; then
+  rc=0
+  FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-on.sh" "$REMOTE_ID" \
+    fm-remote-secondmate-control.sh capture "$REMOTE_ID" "$N" < /dev/null || rc=$?
+  if [ "$rc" -eq 69 ]; then # FM_HOST_UNAVAILABLE_EXIT
+    echo "error: $REMOTE_HOST is not lent to Firstmate right now, so the pane of $REMOTE_ID was not read; the mate is waiting, not dead" >&2
+    exit 1
+  fi
+  if [ "$rc" -ne 0 ]; then
     echo "error: could not read the remote pane of $REMOTE_ID on $REMOTE_HOST (host unreachable or endpoint unreadable; the mate is not thereby dead)" >&2
     exit 1
   fi

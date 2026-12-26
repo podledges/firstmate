@@ -6945,6 +6945,7 @@ watch_tick_case() {
   mkdir -p "$dir/config"
   [ "$with_config" != 1 ] || : > "$dir/config/light-alert-conditions"
   stub=$(make_tick_stub "$dir" "$body")
+  # shellcheck disable=SC2034 # Set for the cases that call watch_tick_case.
   TICK_DIR=$dir; TICK_STATE="$dir/state"; TICK_OUT="$dir/watch.out"; TICK_LOG="$dir/tick.log"
   : > "$TICK_LOG"
   export FM_TICK_PROBE_LOG="$TICK_LOG"

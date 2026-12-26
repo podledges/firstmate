@@ -600,7 +600,7 @@ secondmate_sync() {
   # "move on to the next secondmate".
   secondmate_sync_remote_one() {  # <id> <home> <remote-host>
     local id=$1 _home=$2 remote_host=$3
-    local sync_out sync_rc inherit_out nudge_needed remote_marker remote_pending converged out remote_lock remote_generation
+    local sync_out sync_rc inherit_out inherit_rc nudge_needed remote_marker remote_pending converged out remote_lock remote_generation
     remote_lock=$(fm_remote_inherit_transaction_lock_path "$STATE" "$id" 2>/dev/null || true)
     if [ -z "$remote_lock" ] || ! fm_lock_acquire_wait "$remote_lock"; then
       echo "NUDGE_SECONDMATES: secondmate $id: send failed: cannot lock remote inheritance transaction"
@@ -608,6 +608,12 @@ secondmate_sync() {
     fi
     if ! "$SCRIPT_DIR/fm-procevent-remote-reply.sh" arm "$id" >/dev/null 2>&1; then
       echo "SECONDMATE_LIVENESS: secondmate $id: skipped: remote reply source could not be registered"
+    fi
+    # The liveness sweep just asked this host. While it is not lent, converge
+    # nothing: the next launch or session start after it reopens does.
+    if fm_host_availability_noted_closed "$STATE" "$id"; then
+      fm_lock_release "$remote_lock" || true
+      return 0
     fi
     remote_generation=$(fm_remote_inherit_generation_next "$STATE" "$id" 2>/dev/null || true)
     if [ -z "$remote_generation" ]; then
@@ -631,6 +637,13 @@ secondmate_sync() {
       case "$sync_out" in synced:*) nudge_needed=1 ;; esac
     else
       sync_rc=$?
+      if { [ "$sync_rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ] \
+          && { fm_host_availability_note "$STATE" "$id" "$sync_out" || true; }; } \
+        || { [ "$sync_rc" -eq 255 ] && fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$id"; }; then
+        [ "$remote_pending" -eq 1 ] || [ "$sync_rc" -eq 255 ] || rm -f "$remote_marker"
+        fm_lock_release "$remote_lock" || true
+        return 0
+      fi
       echo "SECONDMATE_SYNC: secondmate $id: skipped: remote tracked-file sync failed on $remote_host: $(remote_sync_failure_reason "$sync_rc" "$sync_out")"
       converged=0
     fi
@@ -638,15 +651,26 @@ secondmate_sync() {
       "$SCRIPT_DIR/fm-remote-inherit-push.sh" "$id" "$remote_generation" 2>&1); then
       if printf '%s\n' "$inherit_out" | grep -Eq '^(pushed|removed):'; then nudge_needed=1; fi
     else
-      echo "SECONDMATE_SYNC: secondmate $id: skipped: remote inheritance failed on $remote_host: $(remote_inherit_failure_reason "$inherit_out")"
+      inherit_rc=$?
+      # Some files may have landed, so the retry marker stays.
+      if { [ "$inherit_rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ] \
+          && { fm_host_availability_note "$STATE" "$id" "$inherit_out" || true; }; } \
+        || { [ "$inherit_rc" -eq 255 ] && fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$id"; }; then
+        :
+      else
+        echo "SECONDMATE_SYNC: secondmate $id: skipped: remote inheritance failed on $remote_host: $(remote_inherit_failure_reason "$inherit_out")"
+      fi
       converged=0
     fi
     [ "$remote_pending" -eq 0 ] || nudge_needed=1
     if [ "$converged" -eq 1 ] && [ "$nudge_needed" -eq 1 ]; then
       if out=$(FM_HOME="$FM_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" FM_STATE_OVERRIDE="$STATE" \
+        FM_SEND_NO_DEFER_QUEUE=1 \
         "$SCRIPT_DIR/fm-send.sh" "fm-$id" "$REMOTE_SECOND_MATE_NUDGE_MESSAGE" 2>&1); then
         rm -f "$remote_marker"
         [ "${FM_BOOTSTRAP_VERBOSE_FACTS:-0}" != 1 ] || echo "BOOTSTRAP_INFO: nudged remote fm-$id after convergence"
+      elif fm_host_availability_noted_closed "$STATE" "$id"; then
+        : # The retry marker stays for the next convergence.
       else
         echo "NUDGE_SECONDMATES: secondmate $id: send failed: $(first_line "$out")"
       fi
@@ -763,11 +787,16 @@ secondmate_liveness_one() {  # <meta> <id>
       if fm_secondmate_liveness_relaunch "$meta" "$id"; then
         secondmate_note_respawned "$id"
         report_relaunch "$id" "$FM_SM_LIVE_CAUSE" "$FM_SM_LIVE_WHERE"
+      elif [ "$FM_SM_LIVE_STATUS" = deferred ]; then
+        echo "BOOTSTRAP_INFO: secondmate $id: $FM_SM_LIVE_REASON"
       elif [ "$FM_SM_LIVE_STATUS" = skipped ]; then
         echo "SECONDMATE_LIVENESS: secondmate $id: skipped: $FM_SM_LIVE_REASON"
       else
         echo "SECONDMATE_LIVENESS: secondmate $id: respawn failed after $FM_SM_LIVE_CAUSE: $(first_line "$FM_SM_LIVE_OUT")"
       fi
+      ;;
+    deferred)
+      echo "BOOTSTRAP_INFO: secondmate $id: $FM_SM_LIVE_REASON"
       ;;
     skipped)
       echo "SECONDMATE_LIVENESS: secondmate $id: skipped: $FM_SM_LIVE_REASON"
@@ -794,6 +823,10 @@ secondmate_handoff_detect() {
       continue
     fi
     count=$(awk '/^- \[[ x]\] / { count++ } END { print count + 0 }' "$outbox" 2>/dev/null || printf unknown)
+    if fm_host_availability_noted_closed "$STATE" "$id"; then
+      echo "BOOTSTRAP_INFO: secondmate $id: $count handed-off item(s) wait for its host: $(fm_host_unavailable_phrase)"
+      continue
+    fi
     echo "SECONDMATE_HANDOFF: secondmate $id: pending delivery: $count item(s)"
   done
 }

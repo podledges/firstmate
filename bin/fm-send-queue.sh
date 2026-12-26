@@ -2,7 +2,7 @@
 # fm-send-queue.sh - inspect and deliberately retire quarantined deferred sends.
 #
 # The queue contract is owned by bin/fm-send-queue-lib.sh. A .failed record is
-# a deferred typed send whose delivery failed or became ambiguous; it is never
+# a deferred typed send or held remote request whose delivery failed or became ambiguous; it is never
 # retried and it blocks every later queued send to the same endpoint. This is
 # the operator surface for reconciling one such record:
 #

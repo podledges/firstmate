@@ -1072,6 +1072,44 @@ EOF
   return 0
 }
 
+# A backlog handoff its host refused leaves a held marker
+# (bin/fm-backlog-handoff.sh). Finish it once the host is lent again, or, for a
+# mate not launched yet, at its launch or the next session start. The marker
+# stays until neither an outbox nor a receiver wake is left, so a failed or
+# interrupted resume runs again on a later tick. One that keeps failing against
+# an open host is reported once, as a held request is.
+secondmate_held_handoff_resume() {
+  local marker id track items rc=0 what='the held backlog handoff'
+  local -a resumed=()
+  for marker in "$STATE"/.backlog-handoff-*.held; do
+    [ -f "$marker" ] && [ ! -L "$marker" ] || continue
+    id=${marker##*/.backlog-handoff-}
+    id=${id%.held}
+    if fm_host_availability_noted_closed "$STATE" "$id"; then
+      fm_send_queue_recovered "$STATE" "$id" "${marker%held}" "$what" || true
+    else
+      resumed+=("$id")
+    fi
+  done
+  [ "${#resumed[@]}" -gt 0 ] || return 0
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" fm_run_timed "$SECONDMATE_LIVENESS_TIMEOUT" \
+    "$SCRIPT_DIR/fm-backlog-handoff.sh" --resume-pending </dev/null >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || triage_log "held backlog handoff could not be finished; it stays in its outbox"
+  for id in "${resumed[@]}"; do
+    track="$STATE/.backlog-handoff-$id."
+    if [ ! -e "${FM_DATA_OVERRIDE:-$FM_HOME/data}/handoff/$id.outbox.md" ] \
+      && [ ! -e "${track}wake-pending" ]; then
+      fm_send_queue_recovered "$STATE" "$id" "$track" "$what" && rm -f -- "${track}held"
+    elif fm_host_availability_noted_closed "$STATE" "$id"; then
+      fm_send_queue_recovered "$STATE" "$id" "$track" "$what" || true
+    else
+      items=$(tr '\n' ' ' < "${track}held")
+      fm_send_queue_failing "$STATE" "$id" "$track" "held-handoff-$id" \
+        "a backlog handoff held for $id (items ${items% })" || true
+    fi
+  done
+}
+
 # The ordinary-supervision half of the secondmate liveness guarantee, paired
 # with bin/fm-bootstrap.sh's session-start sweep over the shared library in
 # bin/fm-secondmate-liveness-lib.sh (which owns the state contract, the remote
@@ -1122,6 +1160,8 @@ secondmate_liveness_tick() {
         elif fm_secondmate_liveness_relaunch "$meta" "$id" "$SECONDMATE_LIVENESS_TIMEOUT"; then
           reason="check: secondmate $id auto-relaunched after $FM_SM_LIVE_CAUSE ($FM_SM_LIVE_WHERE)"
           notify_key="secondmate-relaunch-$id-$now"
+        elif [ "$FM_SM_LIVE_STATUS" = deferred ]; then
+          triage_log "secondmate $id liveness: $FM_SM_LIVE_REASON"
         elif [ "$FM_SM_LIVE_STATUS" = skipped ]; then
           err=$FM_SM_LIVE_REASON
         else
@@ -1140,7 +1180,7 @@ secondmate_liveness_tick() {
           fi
         fi
         ;;
-      skipped)
+      skipped|deferred)
         triage_log "secondmate $id liveness: $FM_SM_LIVE_REASON"
         ;;
     esac
@@ -1160,6 +1200,7 @@ secondmate_liveness_tick() {
       failed=1
     fi
   done
+  secondmate_held_handoff_resume
   [ -z "$first_reason" ] || wake "$first_reason"
   [ "$failed" -eq 0 ]
 }

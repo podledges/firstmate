@@ -160,6 +160,20 @@
 # during the final locked remote-route validation; unset or empty guards do not
 # change ordinary sends.
 #
+# A remote host its owner has not lent (bin/fm-host-availability-lib.sh) takes no
+# steer. The request is then held under state/send-queue/ and fm-send exits 4;
+# the watcher replays it once the host is lent again. A later request to the
+# same mate queues behind it, so order is kept. The replay reuses the same
+# correlation and the remote write deduplicates on it, so a request is recorded
+# there exactly once even when an earlier attempt was cut off. A request that
+# never left while naming an already delivered correlation is held under a fresh
+# one. A replayed answer closes only the --resolve-key keys still open. A host that
+# cannot be reached is treated the same way only while its last answer was that
+# refusal. A fire-and-forget request, and any caller that sets
+# FM_SEND_NO_DEFER_QUEUE=1, has its own durable retry: it also gets exit 4 but
+# nothing is queued. FM_SEND_HOST_FAILURE_FILE, when set, receives the exit
+# status and host only when the remote leg itself failed.
+#
 # Decision closure (answerer-closes): pass --resolve-key <key> (repeatable,
 # before the message) when this send answers an open keyed needs-decision: or
 # blocked: record in the target task's state/<id>.status. fm-send itself
@@ -268,6 +282,8 @@ fi
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
 # shellcheck source=bin/fm-send-queue-lib.sh
 . "$SCRIPT_DIR/fm-send-queue-lib.sh"
+# shellcheck source=bin/fm-host-availability-lib.sh
+. "$SCRIPT_DIR/fm-host-availability-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 
@@ -610,6 +626,44 @@ fm_send_resolve_close_note() { # <key> <excerpt>
   printf 'answered: %s' "$excerpt"
 }
 
+# Hold one remote steer whose host is not available, and exit. The correlation
+# goes back to undelivered first, so waiting never ages into a lost delivery.
+fm_send_remote_defer() { # <why>
+  local why=$1 deferred_id blocking_id
+  if [ -z "${FM_SEND_DEFERRED_RECORD:-}" ] &&
+    { [ -n "$FIRE_AND_FORGET_ID" ] || [ "${FM_SEND_NO_DEFER_QUEUE:-0}" = 1 ]; }; then
+    fm_send_known_undelivered_cleanup || true
+    echo "fm-send: steer not sent to remote secondmate $TARGET_REMOTE_ID: $why; its sender keeps the retry" >&2
+    exit "$FM_SEND_DEFERRED_EXIT"
+  fi
+  if [ -z "${FM_SEND_DEFERRED_RECORD:-}" ] && [ -n "$PENDING_REPLY_CORR" ] &&
+    [ "${remote_completion_unknown:-0}" = 0 ] &&
+    [ -n "$(fm_pending_reply_get "$(fm_pending_reply_path "$STATE" "$PENDING_REPLY_CORR")" delivered_epoch)" ]; then
+    PENDING_REPLY_CORR=$(fm_pending_reply_create "$FM_HOME" "$STATE" "$TARGET_TASK_ID" "$MESSAGE") || {
+      echo "error: steer not sent to remote secondmate $TARGET_REMOTE_ID ($why): no pending-reply expectation could be created for holding it" >&2
+      exit 1
+    }
+    PENDING_REPLY_CREATED=1
+  fi
+  [ -z "$PENDING_REPLY_CORR" ] ||
+    fm_pending_reply_reset_known_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
+  if [ -n "${FM_SEND_DEFERRED_RECORD:-}" ]; then
+    echo "fm-send: still holding the steer to remote secondmate $TARGET_REMOTE_ID: $why" >&2
+    exit "$FM_SEND_DEFERRED_EXIT"
+  fi
+  if deferred_id=$(fm_send_queue_enqueue "$STATE" "$RAW_TARGET" "$T" "$RESOLVE_ANSWER_TEXT" "$RESOLVE_KEYS" "$PENDING_REPLY_CORR"); then
+    if blocking_id=$(fm_send_queue_failed_for_target "$STATE" "$T"); then
+      echo "fm-send: holding the steer to remote secondmate $TARGET_REMOTE_ID ($why); queue id=$deferred_id waits behind failed send $blocking_id until an operator inspects it with bin/fm-send-queue.sh show $blocking_id and retires it" >&2
+    else
+      echo "fm-send: holding the steer to remote secondmate $TARGET_REMOTE_ID ($why); queue id=$deferred_id delivers once when that host is available. Do not resend." >&2
+    fi
+    exit "$FM_SEND_DEFERRED_EXIT"
+  fi
+  fm_send_known_undelivered_cleanup || true
+  echo "error: steer not sent to remote secondmate $TARGET_REMOTE_ID ($why), and it could not be held locally" >&2
+  exit 1
+}
+
 if [ -n "$FIRE_AND_FORGET_ID" ]; then
   printf '%s' "$FIRE_AND_FORGET_ID" | grep -Eq '^[a-f0-9]{16}$' ||
     {
@@ -658,6 +712,7 @@ if [ -n "$RESOLVE_KEYS" ]; then
       RESOLVE_HOLD_KEYS="${RESOLVE_HOLD_KEYS}${RESOLVE_HOLD_KEYS:+ }$resolved_hold_id"
       continue
     fi
+    [ -n "${FM_SEND_DEFERRED_RECORD:-}" ] && [ "$TARGET_BACKEND" = remote ] && continue
     echo "error: --resolve-key '$k': no open decision or blocker with that key in $RESOLVE_STATUS_FILE, and no captain-held task '$k' or '$RESOLVE_TASK_ID-decision-$k' still open (already closed or mistyped). Re-check the OPEN DECISIONS listing, then resend without that key or with the right one; nothing was sent." >&2
     exit 1
   done
@@ -798,6 +853,10 @@ if [ "${1:-}" = "--key" ]; then
     key_rc=0
     fm_run_timed "$FM_SEND_REMOTE_BUDGET" "$SCRIPT_DIR/fm-on.sh" "$TARGET_REMOTE_ID" \
       fm-remote-secondmate-control.sh key "$TARGET_REMOTE_ID" "$key" </dev/null || key_rc=$?
+    if [ "$key_rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
+      echo "fm-send: key '$key' refused for remote secondmate $TARGET_REMOTE_ID because its host is not lent to Firstmate right now; delayed special keys are never queued" >&2
+      exit "$FM_SEND_DEFERRED_EXIT"
+    fi
     if [ "$key_rc" -eq "$FM_SEND_DEFERRED_EXIT" ]; then
       echo "fm-send: key '$key' refused for remote secondmate $TARGET_REMOTE_ID because its pane is focused or its composer is not empty; delayed special keys are never queued" >&2
       exit "$FM_SEND_DEFERRED_EXIT"
@@ -853,7 +912,8 @@ else
       existing_corr=$(fm_pending_reply_extract_corr "$MESSAGE")
     fi
     if [ -n "$existing_corr" ] &&
-      fm_pending_reply_corr_reusable "$STATE" "$existing_corr" "$TARGET_TASK_ID"; then
+      { { [ -n "${FM_SEND_DEFERRED_RECORD:-}" ] && [ "$TARGET_BACKEND" = remote ]; } ||
+        fm_pending_reply_corr_reusable "$STATE" "$existing_corr" "$TARGET_TASK_ID"; }; then
       PENDING_REPLY_CORR=$existing_corr
     else
       if [ "$existing_corr_explicit" = 1 ]; then
@@ -918,6 +978,16 @@ else
     fi
   fi
   if [ "$INBOX_PLANE" = 1 ] && [ "$TARGET_BACKEND" = remote ]; then
+    if [ -n "$FIRE_AND_FORGET_ID" ] || [ -n "${FM_SEND_DEFERRED_RECORD:-}" ] ||
+      [ "${FM_SEND_NO_DEFER_QUEUE:-0}" = 1 ]; then
+      # An automatic retry does not ask a host already known to be closed; the
+      # liveness probe clears that note. A new request still asks for itself.
+      if fm_host_availability_noted_closed "$STATE" "$TARGET_REMOTE_ID"; then
+        fm_send_remote_defer "$(fm_host_unavailable_phrase)"
+      fi
+    elif fm_send_queue_has_target "$STATE" "$T"; then
+      fm_send_remote_defer "an earlier request to it is still held"
+    fi
     # Remote inbox leg: the message becomes a durable record in the remote
     # home's steering inbox, written idempotently by the host-local leg, then
     # the remote doorbell rings, best-effort. One identical retry after ssh
@@ -930,6 +1000,8 @@ else
     # unconfirmed-delivery contract.
     REMOTE_META_LOCK=$(fm_meta_lock_path "$TARGET_META") || exit 1
     if ! fm_task_inbox_lock_acquire "$REMOTE_META_LOCK"; then
+      [ -z "${FM_SEND_DEFERRED_RECORD:-}" ] ||
+        fm_send_remote_defer "its parent task metadata is busy"
       if [ "$PENDING_REPLY_CREATED" = 1 ] && [ -n "$PENDING_REPLY_CORR" ]; then
         fm_pending_reply_discard_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
       fi
@@ -960,6 +1032,12 @@ else
     fi
     remote_rc=0
     remote_completion_unknown=0
+    remote_err=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-send-remote.XXXXXX") || {
+      fm_lock_release "$REMOTE_META_LOCK"
+      fm_send_known_undelivered_cleanup || true
+      echo "error: steer not sent to remote secondmate $TARGET_REMOTE_ID: cannot stage its transport output" >&2
+      exit 1
+    }
     REMOTE_SEND_ARGS=("$TARGET_REMOTE_ID" "$MESSAGE")
     [ -z "$FIRE_AND_FORGET_ID" ] || REMOTE_SEND_ARGS+=(fire-and-forget)
     # Each transport attempt is bounded by FM_SEND_REMOTE_BUDGET seconds.
@@ -970,16 +1048,39 @@ else
     # remote job's own timeout also relays as 124; treating it as unconfirmed
     # stays safe because the remote enqueue deduplicates.)
     fm_run_timed "$FM_SEND_REMOTE_BUDGET" "$SCRIPT_DIR/fm-on.sh" "$TARGET_REMOTE_ID" \
-      fm-remote-secondmate-control.sh send "${REMOTE_SEND_ARGS[@]}" </dev/null || remote_rc=$?
+      fm-remote-secondmate-control.sh send "${REMOTE_SEND_ARGS[@]}" </dev/null 2>"$remote_err" || remote_rc=$?
     if [ "$remote_rc" -eq 124 ]; then
       remote_completion_unknown=1
     elif [ "$remote_rc" -eq 255 ]; then
       remote_completion_unknown=1
       remote_rc=0
       fm_run_timed "$FM_SEND_REMOTE_BUDGET" "$SCRIPT_DIR/fm-on.sh" "$TARGET_REMOTE_ID" \
-        fm-remote-secondmate-control.sh send "${REMOTE_SEND_ARGS[@]}" </dev/null || remote_rc=$?
+        fm-remote-secondmate-control.sh send "${REMOTE_SEND_ARGS[@]}" </dev/null 2>>"$remote_err" || remote_rc=$?
     fi
     fm_lock_release "$REMOTE_META_LOCK"
+    remote_err_text=$(cat "$remote_err" 2>/dev/null || true)
+    rm -f -- "$remote_err"
+    # Refused, or cut off and then refused. Either way the held replay carries
+    # the same correlation, so a record that did land is not written twice.
+    if [ "$remote_rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
+      fm_host_availability_note "$STATE" "$TARGET_REMOTE_ID" "$remote_err_text" || true
+      fm_send_remote_defer "$(fm_host_unavailable_phrase)"
+    fi
+    [ -z "$remote_err_text" ] || printf '%s\n' "$remote_err_text" >&2
+    if [ "$remote_rc" -eq 255 ] && fm_host_availability_noted_closed "$STATE" "$TARGET_REMOTE_ID"; then
+      fm_send_remote_defer "$(fm_host_unavailable_phrase), and it cannot be reached"
+    fi
+    if [ "$remote_rc" -ne 0 ] && [ -n "${FM_SEND_HOST_FAILURE_FILE:-}" ]; then
+      (umask 077; printf 'exit %s on %s' "$remote_rc" "$TARGET_REMOTE_HOST" > "$FM_SEND_HOST_FAILURE_FILE") || true
+    fi
+    if [ -n "${FM_SEND_DEFERRED_RECORD:-}" ] && [ "$remote_rc" -ne 0 ]; then
+      if [ "$remote_completion_unknown" -eq 1 ] || [ "$remote_rc" -eq 64 ] || [ "$remote_rc" -eq 70 ] || [ "$remote_rc" -eq 125 ]; then
+        fm_send_queue_write_field "$FM_SEND_DEFERRED_RECORD" host-failure \
+          "exit $remote_rc on $TARGET_REMOTE_HOST" || true
+        fm_send_remote_defer "its host did not confirm the delivery"
+      fi
+    fi
+    [ "$remote_rc" -ne 0 ] || fm_host_availability_note_clear "$STATE" "$TARGET_REMOTE_ID" || true
     if [ "$remote_rc" -ne 0 ] && [ "$remote_completion_unknown" -eq 1 ]; then
       if [ -n "$FIRE_AND_FORGET_ID" ]; then
         echo "error: fire-and-forget steer to remote secondmate $TARGET_REMOTE_ID is unconfirmed (delivery-id=$FIRE_AND_FORGET_ID); retry only with the same delivery id" >&2
@@ -1141,7 +1242,7 @@ else
   # constant doorbell through fm_task_inbox_ring's watcher-owned retry ladder.
   safety=safe
   if [ -z "${FM_SEND_DEFERRED_RECORD:-}" ] && fm_send_queue_has_target "$STATE" "$T"; then
-    safety=prior-deferred-message
+    safety='prior-deferred-message'
   else
     safety=$(fm_backend_input_guard_state "$TARGET_BACKEND" "$T" "$EXPECTED_LABEL")
   fi

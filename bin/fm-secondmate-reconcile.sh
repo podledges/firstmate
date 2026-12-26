@@ -77,6 +77,7 @@
 #   sent: <mate-id> <kind>          one reconcile instruction was recorded
 #   cooldown: <mate-id> <seconds>   nudged this recently; nothing sent
 #   skipped: <mate-id> lock         a required lock was busy; cooldown unchanged
+#   skipped: <mate-id> host         its remote host is not lent right now; retried
 #   stale: <mate-id> <kind>         the sampled endpoint retired or changed
 #   failed: <mate-id> <kind>        the steer could not be recorded
 #   sent-unrecorded: <mate-id> <kind>  sent, but cooldown commit failed
@@ -526,6 +527,11 @@ cmd_notify() {
       FM_SEND_EXPECTED_REMOTE_HOST="$expected_remote_host" \
       "$SCRIPT_DIR/fm-send.sh" "$id" --fire-and-forget "$did" \
       "$(reconcile_text)" >/dev/null 2>&1 || send_rc=$?
+    # exit 4 on a remote route: its host is not lent, so the request waits.
+    if [ "$send_rc" -eq 4 ] && [ -n "$sampled_host" ]; then
+      printf 'skipped: %s host\n' "$id"
+      continue
+    fi
     # exit 3 is "typed but unconfirmed": the mate may already hold the ask, so
     # record the nudge rather than risk asking twice.
     if [ "$send_rc" -ne 0 ] && [ "$send_rc" -ne 3 ]; then

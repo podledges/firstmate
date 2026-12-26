@@ -14,6 +14,13 @@
 # console-login diagnostic. Linux uses the same queue and worker shape without
 # an Aqua requirement.
 #
+# A host its owner lends publishes an availability state, and this entrypoint
+# reads it before running anything, the doctor included. While the host is not
+# open only fm-host-availability.sh status and yield run; every other command is
+# refused with exit 69. bin/fm-host-availability-lib.sh owns the state, the
+# reading rule, and what a refusal or a mid-command close reports. A host with no
+# availability link is not gated.
+#
 # stdin is captured as bounded job input. The completed worker result is relayed
 # with stdout and stderr kept separate and its exit status preserved. An SSH
 # disconnect remains unknown completion to fm-on.sh, which preserves OpenSSH's
@@ -39,8 +46,15 @@ SCRIPT_DIR=$(CDPATH='' cd "$(dirname "$REAL_SOURCE")" && pwd -P)
 
 # shellcheck source=bin/fm-remote-job-lib.sh
 . "$SCRIPT_DIR/fm-remote-job-lib.sh"
+# shellcheck source=bin/fm-host-availability-lib.sh
+. "$SCRIPT_DIR/fm-host-availability-lib.sh"
 
 die() { printf 'error: %s\n' "$1" >&2; exit "${2:-64}"; }
+
+refuse_unavailable_host() {
+  fm_host_availability_refusal >&2
+  exit "$FM_HOST_UNAVAILABLE_EXIT"
+}
 
 base64_decode_to() { # <encoded> <destination>
   local encoded=$1 destination=$2
@@ -101,6 +115,26 @@ entrypoint_caller_connected() {
   [ "$current" = "$ENTRYPOINT_PPID" ]
 }
 
+# Ends the result wait when the caller is gone or the host stops being open. A
+# frozen worker publishes nothing, so waiting on would only run out the clock.
+HOST_LEFT_OPEN=0
+# shellcheck disable=SC2329 # Invoked by fm_remote_job_wait through FM_REMOTE_JOB_DISCONNECT_PROBE.
+entrypoint_wait_may_continue() {
+  entrypoint_caller_connected || return 1
+  fm_host_availability_open && return 0
+  HOST_LEFT_OPEN=1
+  return 1
+}
+
+# The cancel marker is already written, so a job still unclaimed here can never
+# run: a worker that claims it later sees the marker first.
+entrypoint_job_never_started() {
+  local job
+  job=$(fm_remote_job_job_dir "$JOB_ID" 2>/dev/null) || return 1
+  [ ! -e "$job/.claim" ] && [ ! -L "$job/.claim" ] || return 1
+  [ "$(fm_remote_job_read_state "$job" 2>/dev/null || true)" = queued ]
+}
+
 # shellcheck disable=SC2329 # Invoked through the EXIT trap below.
 entrypoint_cleanup() {
   rm -rf -- "$TMP"
@@ -133,6 +167,25 @@ while IFS= read -r -d '' arg; do ARGV+=("$arg"); done < "$TMP/argv"
 COMMAND=${ARGV[0]}
 case "$COMMAND" in fm-*.sh) ;; *) die "command is outside the fm-*.sh namespace: $COMMAND" ;; esac
 case "$COMMAND" in */*|*..*) die "command contains a path or traversal: $COMMAND" ;; esac
+HOST_AVAILABILITY_QUERY=0
+if [ "$COMMAND" = fm-host-availability.sh ] && [ "${#ARGV[@]}" -eq 2 ]; then
+  case "${ARGV[1]}" in status|yield) HOST_AVAILABILITY_QUERY=1 ;; esac
+fi
+if [ "$HOST_AVAILABILITY_QUERY" -eq 1 ]; then
+  # Answered from this entrypoint's own checkout, ahead of every check that
+  # needs git or the job worker, so the owner's state is always readable.
+  unset HOME
+  ACCOUNT_HOME=$(CDPATH='' cd ~ 2>/dev/null && pwd -P) || die "cannot resolve the remote account home"
+  fm_remote_job_compose_operator_path "$ACCOUNT_HOME" >/dev/null
+  QUERY_ENV=(/usr/bin/env -i "PATH=$FM_REMOTE_JOB_OPERATOR_PATH" "HOME=$ACCOUNT_HOME")
+  for name in FM_HOST_AVAILABILITY_LINK FM_HOST_YIELD_HOOK; do
+    [ -z "${!name:-}" ] || QUERY_ENV+=("$name=${!name}")
+  done
+  trap - EXIT
+  rm -rf -- "$TMP"
+  exec "${QUERY_ENV[@]}" "$SCRIPT_DIR/fm-host-availability.sh" "${ARGV[1]}"
+fi
+fm_host_availability_open || refuse_unavailable_host
 COMMAND_PATH="$ROOT/bin/$COMMAND"
 [ -f "$COMMAND_PATH" ] && [ ! -L "$COMMAND_PATH" ] && [ -x "$COMMAND_PATH" ] \
   || die "command is not a genuine executable in the configured remote root: $COMMAND"
@@ -173,14 +226,21 @@ if [ "$COMMAND" = fm-remote-doctor.sh ]; then
 fi
 
 if ! fm_remote_job_ensure_worker "$ROOT" "$ACCOUNT_HOME"; then
+  fm_host_availability_open || refuse_unavailable_host
   die "${FM_REMOTE_JOB_ERROR:-remote job worker is unavailable; run fm-on.sh <route> fm-remote-doctor.sh --fix}"
 fi
 if ! JOB_ID=$(fm_remote_job_stage "$ACCOUNT_HOME" "$ROOT" "$HOME_PATH" "$COMMAND" "${ARGV[@]:1}"); then
   JOB_ID=
   die "${FM_REMOTE_JOB_ERROR:-cannot stage remote job}" 70
 fi
-FM_REMOTE_JOB_DISCONNECT_PROBE=entrypoint_caller_connected
+FM_REMOTE_JOB_DISCONNECT_PROBE=entrypoint_wait_may_continue
 if ! fm_remote_job_wait "$ACCOUNT_HOME" "$JOB_ID"; then
+  if [ "$HOST_LEFT_OPEN" -eq 1 ]; then
+    if fm_remote_job_command_preemptible "$COMMAND" || entrypoint_job_never_started; then
+      refuse_unavailable_host
+    fi
+    die "$FM_HOST_CUT_OFF_PHRASE ($FM_HOST_AVAILABILITY_EFFECTIVE, $FM_HOST_AVAILABILITY_REASON) while $COMMAND was running; completion is unknown" 255
+  fi
   die "${FM_REMOTE_JOB_ERROR:-remote job did not complete}" 70
 fi
 JOB_COMPLETED=1
