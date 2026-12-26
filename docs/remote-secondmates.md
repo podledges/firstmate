@@ -71,7 +71,7 @@ The entrypoint authorizes that bootstrap in one of two ways:
 
 ### The remote job worker
 
-After setup, every other command goes through Firstmate's account-owned remote job worker.
+After setup, every other command goes through Firstmate's account-owned remote job worker, except the two [lent-host](#lent-hosts) commands the entrypoint answers itself.
 Each such command takes these steps:
 
 1. It verifies the worker.
@@ -80,7 +80,7 @@ Each such command takes these steps:
 4. It relays stdout, stderr, and the exit status separately.
 
 On macOS the worker is `dev.firstmate.remote-job`, an Aqua-scoped LaunchAgent at `~/Library/LaunchAgents/dev.firstmate.remote-job.plist` with logs under `~/Library/Logs/`.
-After that bootstrap, every non-doctor `fm-on.sh` target runs through that worker in the remote account's GUI session.
+After that bootstrap, every other non-doctor `fm-on.sh` target runs through that worker in the remote account's GUI session.
 It never runs in the SSH process or a Herdr pane.
 Linux uses the same queue and worker protocol without the Aqua-session requirement.
 The [`fm-remote-job-worker.sh` header](../bin/fm-remote-job-worker.sh) owns dispatch cadence and the quiet-scan latency for work arriving after its post-activity burst.
@@ -608,7 +608,8 @@ Semantic callers preserve the route or pending request:
 - An operation that is not idempotent requires same-host reconciliation rather than a blind resend.
 - An unconfirmed steer may be retried only through the correlation-preserving command described above.
 
-An unavailable remote home is projected as unknown and is never replaced by a local second mate.
+An unavailable remote home is never replaced by a local second mate.
+It is projected as unknown, except where a [lent host](#lent-hosts) that last refused is reported as waiting.
 
 ## Lent hosts
 
@@ -618,7 +619,7 @@ A host without that link, such as a dedicated build Mac, is not gated and behave
 [`bin/fm-host-availability-lib.sh`](../bin/fm-host-availability-lib.sh) owns the state line, the rule for reading it, and the exit status.
 
 While the host is not lent, its entrypoint runs nothing, including the readiness check and its repair, and answers with exit 69.
-Two commands still answer in every state:
+Two commands still answer in every state, without the job worker:
 
 ```sh
 bin/fm-on.sh <secondmate-id> fm-host-availability.sh status
@@ -637,6 +638,9 @@ bin/fm-on.sh <secondmate-id> fm-host-availability.sh yield
 | A routed request | `fm-send` exits 4 and holds it under `state/send-queue/`; the watcher delivers held requests in order, each once, after the host is lent again. One that keeps failing for 10 minutes against an open host raises one `blocked:` status line while retries continue. |
 | A backlog handoff | Exits 75 and the items stay in the primary backlog; one already staged finishes from its outbox by itself for a launched mate, and at its launch or the next session start for a mate not launched yet. One that keeps failing for 10 minutes against an open host raises one `blocked:` status line while retries continue. |
 | Fleet view and `fm-crew-state.sh` | Say that the owner has the PC, or is gaming. |
+| Provisioning a new route | Exits 75 and restores the registry. |
+| Startup convergence, config push, and update | Defer that home; rerun config push or update once the host is lent. |
+| Retirement | Refused; retry once the host is lent. |
 
 A deferred manual launch is not retried automatically; launch it again once the host is lent.
 
@@ -668,7 +672,7 @@ For a remote route, the handoff takes these steps:
 3. `fm-backlog-receive.sh` atomically ingests every destination-absent key (a key the remote backlog does not already hold) under the remote backlog's own lock.
 
 The [`bin/fm-backlog-handoff.sh`](../bin/fm-backlog-handoff.sh) header owns remote outbox release after receipt and stable wake-correlation retry behavior.
-Bootstrap retries pending outboxes and wakes, and emits `SECONDMATE_HANDOFF:` only when an outbox remains.
+Bootstrap retries pending outboxes and wakes, and emits `SECONDMATE_HANDOFF:` only when an outbox remains on a host not known to be [closed](#lent-hosts).
 There is no two-phase journal and no additional tasks-axi release requirement.
 
 ## Sync, update, and retirement
@@ -717,6 +721,7 @@ It refuses while any of these holds:
 - The remote home has child work.
 - The primary has an unfinished backlog outbox.
 - A routed reply remains unresolved.
+- Its [lent host](#lent-hosts) is not lent.
 
 It closes only the retiring secondmate's panes or `2ndmate-<id>` workspace in `fm-remote`.
 It never stops the shared session or removes a sibling secondmate's workspace or panes.

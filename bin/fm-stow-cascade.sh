@@ -16,7 +16,7 @@
 #   secondmate=<id>
 #   placement=local|remote            (host=<alias> on a remote route)
 #   home=<path>
-#   budget_report=ok|error|timeout    (report lines follow on ok)
+#   budget_report=ok|error|timeout|deferred   (report lines follow on ok)
 #   transport=agent|direct|deferred|unavailable
 #   reason=<one line>                 (whenever a step did not complete)
 #
@@ -26,10 +26,10 @@
 #               knowledge and replies through its marked return channel.
 #   direct    - a local home with no live agent; curate its editable memory
 #               files in place.
-#   deferred  - a remote home with no live agent. There is deliberately no
-#               generic remote write path (bin/fm-remote-file.sh put reaches
-#               only the handoff outbox), so that home is accounted read-only
-#               and curated by its next cascade once its agent is back.
+#   deferred  - a remote home with no live agent (there is deliberately no
+#               generic remote write path, so it is accounted read-only), or
+#               one whose host is not lent (budget_report=deferred, nothing
+#               read). Either way a later cascade curates it.
 #   unavailable - the home's own accounting did not complete, so no transport
 #               conclusion is safe.
 #

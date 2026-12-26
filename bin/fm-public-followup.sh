@@ -77,7 +77,9 @@
 #       reconciled identically. The staged copy is retired only after this home
 #       holds the result, so a dropped connection cannot lose one. A route that
 #       could not be reached prints one "unreached <obligation-id>: ..." line and
-#       exits non-zero rather than reporting an empty inbox.
+#       exits non-zero rather than reporting an empty inbox. A route whose host
+#       is not lent (bin/fm-host-availability-lib.sh) prints one
+#       "waiting <obligation-id>: ..." line instead and does not fail the run.
 #
 #   fm-public-followup.sh pending
 #       One bounded public-safe line per open public loop, for the session
