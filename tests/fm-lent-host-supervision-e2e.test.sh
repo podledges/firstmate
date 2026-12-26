@@ -289,6 +289,7 @@ pass "a refused reply read relistens without claiming the channel is caught up"
 
 # --- 4. backlog handoff ------------------------------------------------------
 host closed mode-mine
+supervise 3 # the ordinary probe notices the host closed
 cp "$PARENT/data/backlog.md" "$TMP_ROOT/backlog.before"
 rc=0
 lent_env "$ROOT/bin/fm-backlog-handoff.sh" lab item-one > "$TMP_ROOT/handoff.out" 2>&1 || rc=$?
