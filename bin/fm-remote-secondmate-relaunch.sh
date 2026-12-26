@@ -67,6 +67,7 @@ RELAUNCH_OUT=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
   printf '%s\n' "$RELAUNCH_OUT" >&2
   exit "$rc"
 }
+fm_host_availability_note_clear "$STATE" "$ID" || true
 printf '%s\n' "$RELAUNCH_OUT"
 
 # The confirmed identity comes from the route block the host prints after a

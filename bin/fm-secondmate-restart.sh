@@ -303,6 +303,9 @@ while [ "$i" -lt "${#IDS[@]}" ]; do
     i=$((i + 1))
     continue
   fi
+  if fm_host_availability_noted_closed "$STATE" "$id"; then
+    fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$id" || true
+  fi
   if ! send_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
     FM_PENDING_REPLY_EXISTING_CORR="$corr" FM_SEND_NO_DEFER_QUEUE=1 \
     "$SCRIPT_DIR/fm-send.sh" "$id" "$FM_SECONDMATE_PERSIST_REQUEST" 2>&1); then

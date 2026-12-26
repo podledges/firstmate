@@ -932,7 +932,9 @@ EOF
 # reserved-namespace key is raised by a supervisor library about the task (a
 # pending-reply escalation), a `remote-reply-continuity-` key is the parent's
 # own blocker about a broken remote reply mirror
-# (bin/fm-procevent-remote-reply.sh), and a `captain-hold-` key relays a child
+# (bin/fm-procevent-remote-reply.sh), a `held-send-` or `held-handoff-` key is
+# the parent's own blocker about delivery to a remote mate
+# (bin/fm-send-queue-lib.sh), and a `captain-hold-` key relays a child
 # decision a secondmate escalated to the captain (bin/fm-captain-hold.sh) while
 # it keeps working, so the task is not waiting on any of them. Pending-reply
 # recovery and a fire-and-forget retry ring consult this set and leave a task
@@ -940,7 +942,7 @@ EOF
 status_own_open_decisions() {  # <status-file>
   local line prefix
   status_open_decisions "$1" | while IFS= read -r line || [ -n "$line" ]; do
-    for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT} remote-reply-continuity- captain-hold-; do
+    for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT} remote-reply-continuity- held-send- held-handoff- captain-hold-; do
       case "$line" in "$prefix"*) continue 2 ;; esac
     done
     printf '%s\n' "$line"

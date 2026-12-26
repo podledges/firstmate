@@ -65,7 +65,9 @@
 # it is still closed the handoff prints one `deferred:` line, exits 75, and the
 # items stay queued here. When the refusal only comes after staging, the items
 # wait in the outbox, state/.backlog-handoff-<id>.held marks them, and the
-# watcher finishes the delivery once the host is lent again.
+# watcher finishes the delivery once the host is lent again. While such a held
+# delivery keeps failing against an open host, the watcher reports it once
+# (bin/fm-send-queue-lib.sh).
 # Every newly durable backlog delivery attempts one marked wake to the receiving
 # endpoint. A local route moves directly into the destination backlog, and a
 # missing or rejected local wake makes that command fail with the move intact so
@@ -571,6 +573,8 @@ wake_secondmate_receiver() { # <secondmate-id> <correlation-id>
   if [ "$rc" -eq 4 ] && fm_host_availability_noted_closed "$STATE" "$id"; then
     # The wake-pending record is the retry; the marker makes the watcher run it.
     handoff_mark_held "$id" || true
+  elif [ "$rc" -ne 0 ]; then
+    handoff_failed "$id" "$rc"
   fi
   if [ "$rc" -ne 0 ]; then
     [ -z "$out" ] || printf '%s\n' "$out" >&2
@@ -629,9 +633,22 @@ wake_pending_secondmate_receiver() { # <secondmate-id> [retain-confirmed]
   fi
 }
 
+# The marker lists the held item ids, which outlive the outbox while only the
+# receiver wake is left.
 handoff_mark_held() { # <secondmate-id>
-  local marker="$STATE/.backlog-handoff-$1.held"
-  [ ! -L "$marker" ] && (umask 077; : > "$marker")
+  local marker="$STATE/.backlog-handoff-$1.held" outbox="$DATA/handoff/$1.outbox.md" items=''
+  [ ! -L "$marker" ] || return 1
+  if [ -f "$outbox" ]; then
+    items=$(awk '/^- \[[ x]\] / { sub(/^- \[[ x]\] +/, ""); sub(/[ \t].*/, ""); print }' "$outbox")
+  fi
+  [ -z "$items" ] && [ -f "$marker" ] || (umask 077; printf '%s\n' "$items" > "$marker")
+}
+
+# Tell the watcher why a held delivery failed against a host that is not closed.
+handoff_failed() { # <secondmate-id> <step-exit-status>
+  [ -f "$STATE/.backlog-handoff-$1.held" ] || return 0
+  (umask 077; printf 'exit %s on %s' "$2" "$(secondmate_registry_field "$REG" "$1" host 2>/dev/null)" \
+    > "$STATE/.backlog-handoff-$1.host-failure") || true
 }
 
 # 0 when a remote step failed because the host is not lent. Marks the delivery
@@ -642,11 +659,10 @@ handoff_held() { # <secondmate-id> <step-exit-status> <step-output>
       fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$1" || fm_host_unavailable_parse ''
       ;;
     255)
-      case "$3" in
-        *"$FM_HOST_CUT_OFF_PHRASE"*) ;;
-        *) fm_host_availability_noted_closed "$STATE" "$1" || return 1 ;;
-      esac
-      fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$1" || return 1
+      if ! fm_host_availability_noted_closed "$STATE" "$1"; then
+        case "$3" in *"$FM_HOST_CUT_OFF_PHRASE"*) ;; *) return 1 ;; esac
+        fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$1" || return 1
+      fi
       ;;
     *) return 1 ;;
   esac
@@ -731,6 +747,7 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
   if [ "$step_rc" -ne 0 ]; then
     rm -f -- "$snapshot"
     ! handoff_held "$id" "$step_rc" "$put_err" || return 75
+    handoff_failed "$id" "$step_rc"
     echo "error: handoff transfer to $id was unavailable or completion is unknown; outbox preserved at $outbox" >&2
     return 1
   fi
@@ -739,10 +756,12 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
     "$remote_rel" "$bytes" "$hash" "$generation" </dev/null 2>&1) || step_rc=$?
   if [ "$step_rc" -ne 0 ]; then
     ! handoff_held "$id" "$step_rc" "$receive_out" || return 75
+    handoff_failed "$id" "$step_rc"
     [ -z "$receive_out" ] || printf '%s\n' "$receive_out" >&2
     echo "error: handoff receipt by $id was unavailable or completion is unknown; outbox preserved at $outbox" >&2
     return 1
   fi
+  fm_host_availability_note_clear "$STATE" "$id" || true
   marker="$STATE/.backlog-handoff-$id.wake-pending"
   if [ "$RECEIVER_WAKE_IGNORE_ID" = "$id" ]; then
     wake_state=dropped

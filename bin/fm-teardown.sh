@@ -1090,7 +1090,9 @@ remote_secondmate_teardown() {
   rm -f -- "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
     "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" \
     "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
-    "$STATE/.host-availability-$ID" "$STATE/.backlog-handoff-$ID.held"
+    "$STATE/.host-availability-$ID" "$STATE/.backlog-handoff-$ID.held" \
+    "$STATE/.backlog-handoff-$ID.host-failure" "$STATE/.backlog-handoff-$ID.failing-since" \
+    "$STATE/.backlog-handoff-$ID.blocked-key"
   printf 'teardown %s complete (remote %s:%s)\n' "$ID" "$remote_host" "$remote_home"
   return 0
 }

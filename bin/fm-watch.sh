@@ -1075,24 +1075,39 @@ EOF
 # A backlog handoff its host refused leaves a held marker
 # (bin/fm-backlog-handoff.sh). Finish it once the host is lent again. The marker
 # stays until neither an outbox nor a receiver wake is left, so a failed or
-# interrupted resume runs again on a later tick.
+# interrupted resume runs again on a later tick. One that keeps failing against
+# an open host is reported once, as a held request is.
 secondmate_held_handoff_resume() {
-  local marker id
+  local marker id track items rc=0 what='the held backlog handoff'
   local -a resumed=()
   for marker in "$STATE"/.backlog-handoff-*.held; do
     [ -f "$marker" ] && [ ! -L "$marker" ] || continue
     id=${marker##*/.backlog-handoff-}
     id=${id%.held}
-    fm_host_availability_noted_closed "$STATE" "$id" || resumed+=("$id")
+    if fm_host_availability_noted_closed "$STATE" "$id"; then
+      fm_send_queue_recovered "$STATE" "$id" "${marker%held}" "$what" || true
+    else
+      resumed+=("$id")
+    fi
   done
   [ "${#resumed[@]}" -gt 0 ] || return 0
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" fm_run_timed "$SECONDMATE_LIVENESS_TIMEOUT" \
-    "$SCRIPT_DIR/fm-backlog-handoff.sh" --resume-pending </dev/null >/dev/null 2>&1 \
-    || triage_log "held backlog handoff could not be finished; it stays in its outbox"
+    "$SCRIPT_DIR/fm-backlog-handoff.sh" --resume-pending </dev/null >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || triage_log "held backlog handoff could not be finished; it stays in its outbox"
   for id in "${resumed[@]}"; do
-    [ -e "${FM_DATA_OVERRIDE:-$FM_HOME/data}/handoff/$id.outbox.md" ] \
-      || [ -e "$STATE/.backlog-handoff-$id.wake-pending" ] \
-      || rm -f -- "$STATE/.backlog-handoff-$id.held"
+    track="$STATE/.backlog-handoff-$id."
+    if [ ! -e "${FM_DATA_OVERRIDE:-$FM_HOME/data}/handoff/$id.outbox.md" ] \
+      && [ ! -e "${track}wake-pending" ]; then
+      fm_send_queue_recovered "$STATE" "$id" "$track" "$what" && rm -f -- "${track}held"
+    elif fm_host_availability_noted_closed "$STATE" "$id"; then
+      fm_send_queue_recovered "$STATE" "$id" "$track" "$what" || true
+    else
+      [ "$rc" -eq 0 ] || [ -e "${track}host-failure" ] \
+        || printf 'exit %s on %s' "$rc" "$(fm_meta_get "$STATE/$id.meta" remote_host)" > "${track}host-failure"
+      items=$(tr '\n' ' ' < "${track}held")
+      fm_send_queue_failing "$STATE" "$id" "$track" "held-handoff-$id" \
+        "a backlog handoff held for $id (items ${items% })" || true
+    fi
   done
 }
 

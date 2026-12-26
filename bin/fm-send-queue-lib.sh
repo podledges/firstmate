@@ -37,7 +37,8 @@
 # quarantined. Retries have no limit. When a held request has been failing
 # against an open host for FM_SEND_QUEUE_REMOTE_BLOCKED_SECS, one keyed
 # blocked: line goes to that mate's status log; it is resolved when the record
-# is retired or its host closes, and closed time does not count.
+# is retired or its host closes, and closed time does not count. A held backlog
+# handoff is reported by the same two functions, driven by bin/fm-watch.sh.
 #
 # fm-send itself remains the delivery owner. The queue replays the original
 # selector, plain message, resolve keys, and pending-reply correlation through
@@ -207,40 +208,46 @@ fm_send_queue_drop_target() {  # <state> <resolved-target>
   done
 }
 
-fm_send_queue_append_status() {  # <state> <resolved-target> <line>
-  printf '%s\n' "$(status_stamp_line "$3")" >> "$1/${2#remote:}.status"
+fm_send_queue_append_status() {  # <state> <mate-id> <line>
+  printf '%s\n' "$(status_stamp_line "$3")" >> "$1/$2.status"
 }
 
-# Forget how long a record has been failing and close the blocker it raised.
-fm_send_queue_record_recovered() {  # <record-dir>
-  local rec=$1 target='' key=''
-  [ -e "$rec/failing-since" ] || return 0
-  if fm_send_queue_read_var "$rec/blocked-key" key; then
-    fm_send_queue_read_var "$rec/resolved-target" target || return 1
-    fm_send_queue_append_status "${rec%/send-queue/*}" "$target" \
-      "resolved [key=$key]: the held request is no longer failing against an open host" || return 1
+# <track> is the path prefix of one held delivery's host-failure, failing-since,
+# and blocked-key files.
+# Forget how long it has been failing and close the blocker it raised.
+fm_send_queue_recovered() {  # <state> <mate-id> <track> <what>
+  local track=$3 key=''
+  rm -f -- "${track}host-failure"
+  [ -e "${track}failing-since" ] || return 0
+  if fm_send_queue_read_var "${track}blocked-key" key; then
+    fm_send_queue_append_status "$1" "$2" \
+      "resolved [key=$key]: $4 is no longer failing against an open host" || return 1
   fi
-  rm -f -- "$rec/failing-since" "$rec/blocked-key"
+  rm -f -- "${track}failing-since" "${track}blocked-key"
 }
 
-# Count one failure fm-send recorded against an open host, and report it once.
-fm_send_queue_record_failing() {  # <state> <record-dir> <resolved-target>
-  local state=$1 rec=$2 target=$3 failure='' since='' now key
-  fm_send_queue_read_var "$rec/host-failure" failure || return 0
-  rm -f -- "$rec/host-failure"
+# Count one recorded failure against an open host, and report it once.
+fm_send_queue_failing() {  # <state> <mate-id> <track> <key> <what>
+  local track=$3 key=$4 failure='' since='' now
+  fm_send_queue_read_var "${track}host-failure" failure || return 0
+  rm -f -- "${track}host-failure"
   now=$(date +%s)
-  if ! fm_send_queue_read_var "$rec/failing-since" since; then
-    fm_send_queue_write_field "$rec" failing-since "$now"
+  if ! fm_send_queue_read_var "${track}failing-since" since; then
+    (umask 077; printf '%s' "$now" > "${track}failing-since")
     return
   fi
-  [ ! -e "$rec/blocked-key" ] || return 0
+  [ ! -e "${track}blocked-key" ] || return 0
   [ $((now - since)) -ge "$FM_SEND_QUEUE_REMOTE_BLOCKED_SECS" ] || return 0
-  key=${rec##*/}
-  key=${key%.*}
-  key=held-send-${key##*-}
-  fm_send_queue_append_status "$state" "$target" \
-    "blocked [key=$key]: a request held for ${target#remote:} has failed with $failure for $((now - since))s while the host is open; it is still retried" \
-    && fm_send_queue_write_field "$rec" blocked-key "$key"
+  fm_send_queue_append_status "$1" "$2" \
+    "blocked [key=$key]: $5 has failed with $failure for $((now - since))s while the host is open; it is still retried" \
+    && (umask 077; printf '%s' "$key" > "${track}blocked-key")
+}
+
+fm_send_queue_record_recovered() {  # <record-dir>
+  local target=''
+  [ -e "$1/failing-since" ] || return 0
+  fm_send_queue_read_var "$1/resolved-target" target || return 1
+  fm_send_queue_recovered "${1%/send-queue/*}" "${target#remote:}" "$1/" 'the held request'
 }
 
 # 0 while a held remote record must keep waiting.
@@ -389,7 +396,10 @@ EOF_KEYS
         case "$target" in
           remote:*)
             fm_send_queue_write_field "$rec" attempted-epoch "$(date +%s)" || true
-            fm_send_queue_record_failing "$state" "$rec" "$target" || true
+            key=${rec##*/}
+            key=${key%.*}
+            fm_send_queue_failing "$state" "${target#remote:}" "$rec/" "held-send-${key##*-}" \
+              "a request held for ${target#remote:}" || true
             ;;
         esac
         if ! mv -- "$rec" "$pending"; then

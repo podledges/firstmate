@@ -287,8 +287,9 @@ if [ -n "$REMOTE_HOST" ]; then
   REMOTE_RC=0
   REMOTE_STATE=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-on.sh" "$ID" \
     fm-remote-secondmate-control.sh state "$ID" < /dev/null 2>/dev/null) || REMOTE_RC=$?
-  if { [ "$REMOTE_RC" -eq "$FM_HOST_UNAVAILABLE_EXIT" ] || [ "$REMOTE_RC" -eq 255 ]; } \
-    && fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$ID"; then
+  if { [ "$REMOTE_RC" -eq 255 ] && fm_host_availability_noted_closed "$STATE" "$ID"; } \
+    || { { [ "$REMOTE_RC" -eq "$FM_HOST_UNAVAILABLE_EXIT" ] || [ "$REMOTE_RC" -eq 255 ]; } \
+      && fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$ID"; }; then
     emit paused remote-endpoint "waiting for $REMOTE_HOST: $(fm_host_unavailable_phrase)"
   fi
   [ "$REMOTE_RC" -eq 0 ] || REMOTE_STATE=

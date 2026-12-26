@@ -240,7 +240,15 @@ done
 : > "$TMP_ROOT/wakes"
 supervise 6
 printf asleep > "$TMP_ROOT/mode"
+asks=$(reached 'fm-host-availability.sh status')
+probes=$(reached 'control.sh state')
 supervise 4
+[ "$(reached 'control.sh state')" -gt "$probes" ] || fail "a sleeping host was not probed"
+[ "$(reached 'fm-host-availability.sh status')" = "$asks" ] \
+  || fail "a sleeping host with a refusal note cost a second connection on a tick"
+connections=$(wc -l < "$SSH_LOG")
+assert_contains "$(lent_env "$ROOT/bin/fm-crew-state.sh" lab)" 'state: paused' "a sleeping refused host was not a wait"
+[ "$(wc -l < "$SSH_LOG")" = "$((connections + 1))" ] || fail "crew state connected to a sleeping host twice"
 printf normal > "$TMP_ROOT/mode"
 [ ! -s "$PARENT/state/.wake-queue" ] || fail "a closed host raised a wake: $(cat "$PARENT/state/.wake-queue")"
 assert_no_grep 'secondmate lab' "$TMP_ROOT/wakes" "a closed host was reported"
@@ -436,6 +444,10 @@ printf normal > "$TMP_ROOT/mode"
 retry
 [ "$(held)" = 0 ] || fail "the request did not deliver once the worker recovered"
 [ "$(closed_again)" = 1 ] || fail "delivery did not resolve the blocker"
+printf 'blocked [key=held-send-probe]: parent delivery trouble\n' > "$TMP_ROOT/own.status"
+# shellcheck disable=SC2016 # expanded by the inner shell
+own=$(bash -c '. "$1"; status_own_open_decisions "$2"' _ "$ROOT/bin/fm-classify-lib.sh" "$TMP_ROOT/own.status")
+[ -z "$own" ] || fail "a held-request blocker was counted as the mate's own: $own"
 pass "a request failing against an open host raises one blocker that delivery resolves"
 
 # A host that closes under a relaunch or a config reread is deferred too.
@@ -454,6 +466,20 @@ assert_grep 'deferred: the owner is gaming' "$TMP_ROOT/push.out" "a deferred rer
 host open ok
 rm -f "$PARENT/state/.host-availability-lab"
 pass "a relaunch or reread cut off by the host closing is deferred"
+
+# A note left over from a closed spell must not defer a host that just answered.
+host closed mode-mine
+printf 'claude\n' > "$PARENT/config/crew-harness"
+rc=0
+lent_env "$ROOT/bin/fm-config-push.sh" > "$TMP_ROOT/push.out" 2>&1 || rc=$?
+expect_code 75 "$rc" "config push to a closed host"
+assert_present "$PARENT/state/.host-availability-lab" "the refusal was not remembered"
+host open ok
+rc=0
+lent_env "$ROOT/bin/fm-config-push.sh" > "$TMP_ROOT/push.out" 2>&1 || rc=$?
+expect_code 0 "$rc" "config push once the host is lent again"
+assert_grep 'config-reread: sent' "$TMP_ROOT/push.out" "a stale note deferred the reread"
+pass "a host that just answered is not deferred by an older refusal"
 
 # --- 6. the reply listener ---------------------------------------------------
 CAUGHT_UP="$PARENT/state/remote-replies/lab.caught-up"
@@ -521,3 +547,46 @@ supervise 90 outbox_gone
 outbox_gone || fail "reopening did not finish the held handoff"
 [ "$(grep -c 'item-three' "$REMOTE_HOME/data/backlog.md")" = 1 ] || fail "the held item was not received exactly once"
 pass "a handoff to a closed host stays queued, and a staged one finishes on reopening"
+
+# A held handoff failing against an open host is reported once, after the bound.
+TRACK="$PARENT/state/.backlog-handoff-lab."
+handoff_opened() { count '^blocked \[key=held-handoff-lab\]' "$PARENT/state/lab.status"; }
+handoff_closed_again() { count '^resolved \[key=held-handoff-lab\]' "$PARENT/state/lab.status"; }
+timed() { [ -e "${TRACK}failing-since" ]; }
+untimed() { [ ! -e "${TRACK}failing-since" ]; }
+handoff_reported() { [ "$(handoff_opened)" -ge 1 ]; }
+handoff_settled() { [ ! -e "${TRACK}held" ]; }
+host closed mode-mine
+supervise 3
+printf '## In flight\n\n## Queued\n- [ ] item-four - Fourth item (kind: ship)\n\n## Done\n' \
+  > "$PARENT/data/handoff/lab.outbox.md"
+lent_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/handoff.out" 2>&1 || true
+assert_present "${TRACK}held" "a handoff to a closed host was not held"
+printf 'busy:fm-remote-file.sh put' > "$TMP_ROOT/mode"
+host open ok
+supervise 60 timed
+timed || fail "a held handoff failing against an open host was not timed"
+[ "$(handoff_opened)" = 0 ] || fail "a handoff blocker was raised before the bound"
+printf '%s' "$(($(date +%s) - 601))" > "${TRACK}failing-since"
+host closed mode-mine
+supervise 60 untimed
+untimed || fail "time on a closed host still counts against a held handoff"
+host open ok
+supervise 60 timed
+timed || fail "the held handoff was not timed again after reopening"
+[ "$(handoff_opened)" = 0 ] || fail "closed time counted toward the handoff bound"
+printf '%s' "$(($(date +%s) - 601))" > "${TRACK}failing-since"
+supervise 60 handoff_reported
+supervise 4
+[ "$(handoff_opened)" = 1 ] || fail "expected one handoff blocker, found $(handoff_opened)"
+assert_grep 'items item-four) has failed with exit 70 on lent-pc' "$PARENT/state/lab.status" \
+  "the handoff blocker did not name the items, exit status, and host"
+# shellcheck disable=SC2016 # expanded by the inner shell
+own=$(bash -c '. "$1"; status_own_open_decisions "$2"' _ "$ROOT/bin/fm-classify-lib.sh" "$PARENT/state/lab.status")
+assert_not_contains "$own" 'held-handoff-' "the parent's delivery blocker was counted as the mate's own"
+printf normal > "$TMP_ROOT/mode"
+supervise 90 handoff_settled
+handoff_settled || fail "the held handoff did not finish once the worker recovered"
+[ "$(handoff_closed_again)" = 1 ] || fail "delivery did not resolve the handoff blocker"
+[ "$(grep -c 'item-four' "$REMOTE_HOME/data/backlog.md")" = 1 ] || fail "the reported item was not received exactly once"
+pass "a handoff failing against an open host raises one blocker that delivery resolves"

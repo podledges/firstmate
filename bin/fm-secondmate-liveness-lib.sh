@@ -142,7 +142,10 @@ fm_sm_live_deferred_by() {  # <id> <remote-host> <probe-exit-status>
       # The refusal's own words went with stderr, so ask the host why.
       fm_host_availability_ask_closed "$FM_SM_LIVE_LIB_DIR" "$STATE" "$1" || fm_host_unavailable_parse ''
       ;;
-    255) fm_host_availability_ask_closed "$FM_SM_LIVE_LIB_DIR" "$STATE" "$1" || return 1 ;;
+    255)
+      fm_host_availability_noted_closed "$STATE" "$1" \
+        || fm_host_availability_ask_closed "$FM_SM_LIVE_LIB_DIR" "$STATE" "$1" || return 1
+      ;;
     *) return 1 ;;
   esac
   fm_sm_live_defer "$1" "$2"
