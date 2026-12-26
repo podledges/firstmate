@@ -1073,7 +1073,8 @@ EOF
 }
 
 # A backlog handoff its host refused leaves a held marker
-# (bin/fm-backlog-handoff.sh). Finish it once the host is lent again. The marker
+# (bin/fm-backlog-handoff.sh). Finish it once the host is lent again, or, for a
+# mate not launched yet, at its launch or the next session start. The marker
 # stays until neither an outbox nor a receiver wake is left, so a failed or
 # interrupted resume runs again on a later tick. One that keeps failing against
 # an open host is reported once, as a held request is.
@@ -1102,8 +1103,6 @@ secondmate_held_handoff_resume() {
     elif fm_host_availability_noted_closed "$STATE" "$id"; then
       fm_send_queue_recovered "$STATE" "$id" "$track" "$what" || true
     else
-      [ "$rc" -eq 0 ] || [ -e "${track}host-failure" ] \
-        || printf 'exit %s on %s' "$rc" "$(fm_meta_get "$STATE/$id.meta" remote_host)" > "${track}host-failure"
       items=$(tr '\n' ' ' < "${track}held")
       fm_send_queue_failing "$STATE" "$id" "$track" "held-handoff-$id" \
         "a backlog handoff held for $id (items ${items% })" || true

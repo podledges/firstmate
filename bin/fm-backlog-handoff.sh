@@ -65,7 +65,8 @@
 # it is still closed the handoff prints one `deferred:` line, exits 75, and the
 # items stay queued here. When the refusal only comes after staging, the items
 # wait in the outbox, state/.backlog-handoff-<id>.held marks them, and the
-# watcher finishes the delivery once the host is lent again. While such a held
+# watcher finishes the delivery once the host is lent again; for a mate not
+# launched yet it finishes at its launch or the next session start. While such a held
 # delivery keeps failing against an open host, the watcher reports it once
 # (bin/fm-send-queue-lib.sh).
 # Every newly durable backlog delivery attempts one marked wake to the receiving
@@ -558,7 +559,8 @@ receiver_wake_clear_confirmed() { # <secondmate-id>
 }
 
 wake_secondmate_receiver() { # <secondmate-id> <correlation-id>
-  local id=$1 corr=$2 meta="$STATE/$1.meta" out rc=0
+  local id=$1 corr=$2 meta="$STATE/$1.meta" out rc=0 failure_file=''
+  [ ! -f "$STATE/.backlog-handoff-$id.held" ] || failure_file="$STATE/.backlog-handoff-$id.host-failure"
   if [ ! -f "$meta" ] || [ -L "$meta" ]; then
     printf 'error: handed off work to secondmate %s, but no live receiver endpoint is recorded; the destination backlog is durable and the receiver was not woken\n' "$id" >&2
     return 1
@@ -569,12 +571,11 @@ wake_secondmate_receiver() { # <secondmate-id> <correlation-id>
   }
   out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_ROOT_OVERRIDE="$FM_ROOT" \
     FM_PENDING_REPLY_EXISTING_CORR="$corr" FM_SEND_NO_DEFER_QUEUE=1 \
+    FM_SEND_HOST_FAILURE_FILE="$failure_file" \
     "$SCRIPT_DIR/fm-send.sh" "$id" "$RECEIVER_WAKE_MESSAGE" 2>&1) || rc=$?
   if [ "$rc" -eq 4 ] && fm_host_availability_noted_closed "$STATE" "$id"; then
     # The wake-pending record is the retry; the marker makes the watcher run it.
     handoff_mark_held "$id" || true
-  elif [ "$rc" -ne 0 ]; then
-    handoff_failed "$id" "$rc"
   fi
   if [ "$rc" -ne 0 ]; then
     [ -z "$out" ] || printf '%s\n' "$out" >&2
@@ -667,7 +668,7 @@ handoff_held() { # <secondmate-id> <step-exit-status> <step-output>
     *) return 1 ;;
   esac
   handoff_mark_held "$1" || return 1
-  echo "deferred: handoff to $1 waits in its outbox: $(fm_host_unavailable_phrase); it is delivered once that host is lent again" >&2
+  echo "deferred: handoff to $1 waits in its outbox: $(fm_host_unavailable_phrase); it is delivered once that host is lent again, or, for a mate not launched yet, at its launch or the next session start" >&2
 }
 
 outbox_item_count() { # <path>

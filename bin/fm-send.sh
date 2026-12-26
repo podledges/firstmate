@@ -171,7 +171,8 @@
 # cannot be reached is treated the same way only while its last answer was that
 # refusal. A fire-and-forget request, and any caller that sets
 # FM_SEND_NO_DEFER_QUEUE=1, has its own durable retry: it also gets exit 4 but
-# nothing is queued.
+# nothing is queued. FM_SEND_HOST_FAILURE_FILE, when set, receives the exit
+# status and host only when the remote leg itself failed.
 #
 # Decision closure (answerer-closes): pass --resolve-key <key> (repeatable,
 # before the message) when this send answers an open keyed needs-decision: or
@@ -1068,6 +1069,9 @@ else
     [ -z "$remote_err_text" ] || printf '%s\n' "$remote_err_text" >&2
     if [ "$remote_rc" -eq 255 ] && fm_host_availability_noted_closed "$STATE" "$TARGET_REMOTE_ID"; then
       fm_send_remote_defer "$(fm_host_unavailable_phrase), and it cannot be reached"
+    fi
+    if [ "$remote_rc" -ne 0 ] && [ -n "${FM_SEND_HOST_FAILURE_FILE:-}" ]; then
+      (umask 077; printf 'exit %s on %s' "$remote_rc" "$TARGET_REMOTE_HOST" > "$FM_SEND_HOST_FAILURE_FILE") || true
     fi
     if [ -n "${FM_SEND_DEFERRED_RECORD:-}" ] && [ "$remote_rc" -ne 0 ]; then
       if [ "$remote_completion_unknown" -eq 1 ] || [ "$remote_rc" -eq 64 ] || [ "$remote_rc" -eq 70 ]; then

@@ -590,3 +590,35 @@ handoff_settled || fail "the held handoff did not finish once the worker recover
 [ "$(handoff_closed_again)" = 1 ] || fail "delivery did not resolve the handoff blocker"
 [ "$(grep -c 'item-four' "$REMOTE_HOME/data/backlog.md")" = 1 ] || fail "the reported item was not received exactly once"
 pass "a handoff failing against an open host raises one blocker that delivery resolves"
+
+# A wake refused here, because the mate was never launched, is not a host failure.
+failed_resumes() { count 'held backlog handoff could not be finished' "$PARENT/state/.watch-triage.log"; }
+more_failed_resumes() { [ "$(failed_resumes)" -ge "$((resumes + 2))" ]; }
+host closed mode-mine
+supervise 3
+mv "$PARENT/state/lab.meta" "$TMP_ROOT/lab.meta.unlaunched"
+printf '## In flight\n\n## Queued\n- [ ] item-five - Fifth item (kind: ship)\n\n## Done\n' \
+  > "$PARENT/data/handoff/lab.outbox.md"
+lent_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/handoff.out" 2>&1 || true
+assert_present "${TRACK}held" "a handoff for an unlaunched mate was not held"
+host open ok
+lent_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/handoff.out" 2>&1 || true
+assert_absent "$PARENT/data/handoff/lab.outbox.md" "the unlaunched mate's handoff was not delivered"
+assert_present "${TRACK}wake-pending" "a wake to an unlaunched mate did not stay pending"
+opened_before=$(handoff_opened)
+resumes=$(failed_resumes)
+supervise 60 more_failed_resumes
+more_failed_resumes || fail "the unlaunched mate's wake was not retried"
+[ ! -e "${TRACK}failing-since" ] || printf '%s' "$(($(date +%s) - 601))" > "${TRACK}failing-since"
+resumes=$(failed_resumes)
+supervise 60 more_failed_resumes
+[ "$(handoff_opened)" = "$opened_before" ] || fail "a local wake refusal was reported as a failing host"
+assert_absent "${TRACK}failing-since" "a local wake refusal started the host-failure timer"
+printf 'busy:fm-remote-secondmate-control.sh send' > "$TMP_ROOT/mode"
+mv "$TMP_ROOT/lab.meta.unlaunched" "$PARENT/state/lab.meta"
+supervise 60 timed
+timed || fail "a receiver wake failing on the mate's open host was not timed"
+printf normal > "$TMP_ROOT/mode"
+supervise 90 handoff_settled
+handoff_settled || fail "the held wake did not finish once the mate was launched"
+pass "only a failure on the mate's own host counts against a held handoff"
