@@ -225,6 +225,13 @@ while IFS= read -r line || [ -n "$line" ]; do
     exceptions=$((exceptions + 1))
     continue
   fi
+  if [ "$remote" -eq 1 ] && [ "$rc" -eq 69 ]; then # FM_HOST_UNAVAILABLE_EXIT
+    emit 'budget_report=deferred'
+    emit 'transport=deferred'
+    emit 'reason=its host is not lent to Firstmate right now'
+    exceptions=$((exceptions + 1))
+    continue
+  fi
   if [ "$rc" -ne 0 ]; then
     emit 'budget_report=error'
     emit 'transport=unavailable'

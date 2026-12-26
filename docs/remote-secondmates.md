@@ -16,6 +16,7 @@ Firstmate does not support placing an individual worker remotely or failing a re
 | Create the route and the remote home | [Provision a route](#provision-a-route) |
 | Launch, recover, message, and read a remote second mate | [Normal operation](#normal-operation) |
 | Move queued work to the remote home | [Backlog handoff](#backlog-handoff) |
+| Use a host its owner lends and takes back | [Lent hosts](#lent-hosts) |
 | Push configuration, relaunch, update, or retire | [Sync, update, and retirement](#sync-update-and-retirement) |
 | Run the tests or a real-host smoke test | [Verification](#verification) |
 
@@ -609,6 +610,48 @@ Semantic callers preserve the route or pending request:
 
 An unavailable remote home is projected as unknown and is never replaced by a local second mate.
 
+## Lent hosts
+
+A remote host can belong to someone who lends it and takes it back at any moment.
+Such a host publishes its state through `/etc/firstmate/host-availability`.
+A host without that link, such as a dedicated build Mac, is not gated and behaves exactly as described above.
+[`bin/fm-host-availability-lib.sh`](../bin/fm-host-availability-lib.sh) owns the state line, the rule for reading it, and the exit status.
+
+While the host is not lent, its entrypoint runs nothing, including the readiness check and its repair, and answers with exit 69.
+Two commands still answer in every state:
+
+```sh
+bin/fm-on.sh <secondmate-id> fm-host-availability.sh status
+bin/fm-on.sh <secondmate-id> fm-host-availability.sh yield
+```
+
+`yield` runs the host's own `/etc/firstmate/host-yield`, which asks it to stop lent work now.
+
+### What the primary does while a host is not lent
+
+| Work | Result |
+| --- | --- |
+| Launch or relaunch | Prints one `deferred:` line and exits 75; nothing is repaired or started. |
+| Automatic recovery of a dead second mate | Waits, without using up a relaunch attempt. |
+| Startup and ordinary supervision | Raise nothing; a host that stops answering after a refusal is treated as asleep, not lost. |
+| A routed request | `fm-send` exits 4 and holds it under `state/send-queue/`; the watcher delivers held requests in order, each once, after the host is lent again. |
+| A backlog handoff | Exits 75 and the items stay in the primary backlog; one already staged finishes from its outbox by itself. |
+| Fleet view and `fm-crew-state.sh` | Say that the owner has the PC, or is gaming. |
+
+A deferred manual launch is not retried automatically; launch it again once the host is lent.
+
+### Lending is the owner's switch
+
+The primary can give a lent host back, and has no way to ask for it.
+`fm-host-availability.sh` has no verb that opens a host, and it passes no argument to the yield hook.
+Keep it that way when setting up a lent host:
+
+- Restrict the primary's SSH key for that account to `fm-remote-entrypoint.sh`, and give the account no right to turn lending on.
+- Never store on the primary a credential that can turn lending on, such as the token of the owner's own remote control for that host.
+
+These rules cover this route only.
+Another login from the primary to the same machine with administrator rights can still change its state.
+
 ## Backlog handoff
 
 Move already-judged queued work with the normal command:
@@ -720,6 +763,8 @@ bin/fm-test-run.sh tests/fm-secondmate-sync.test.sh
 bin/fm-test-run.sh tests/fm-remote-reply.test.sh
 bin/fm-test-run.sh tests/fm-remote-backlog-handoff.test.sh
 bin/fm-test-run.sh tests/fm-remote-secondmate-lifecycle-e2e.test.sh
+bin/fm-test-run.sh tests/fm-host-availability.test.sh
+bin/fm-test-run.sh tests/fm-lent-host-supervision-e2e.test.sh
 bin/fm-test-run.sh tests/fm-remote-secondmate-trace-context.test.sh
 ```
 

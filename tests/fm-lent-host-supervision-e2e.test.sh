@@ -1,0 +1,313 @@
+#!/usr/bin/env bash
+# A remote secondmate on a host its owner lends and takes back.
+#
+# The real entrypoint, job worker, spawn, send, watcher, bootstrap, handoff, and
+# fleet view run over a deterministic ssh boundary, and one fixture state file
+# behind the host-availability link closes and reopens the host:
+#   1. a launch on a closed host defers with exit 75 and touches nothing there.
+#   2. while closed, supervision raises nothing, repairs nothing, and relaunches
+#      nothing, even with the endpoint dead.
+#   3. requests made while closed are held in order, and reopening delivers each
+#      exactly once, including one that landed before its attempt was cut off.
+#   4. a backlog handoff stays queued here, or finishes from its outbox.
+#   5. the fleet view and crew state say who has the PC.
+#   6. the reply listener never records a closed host as caught up.
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/remote-herdr-fixture.sh
+. "$(dirname "${BASH_SOURCE[0]}")/remote-herdr-fixture.sh"
+
+command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
+command -v tasks-axi >/dev/null 2>&1 || { echo "skip: tasks-axi not found"; exit 0; }
+
+TMP_ROOT=$(fm_test_tmproot fm-lent-host-e2e)
+mkdir -p "$TMP_ROOT"
+TMP_ROOT=$(cd "$TMP_ROOT" && pwd -P)
+PARENT="$TMP_ROOT/parent"
+REMOTE_ROOT="$TMP_ROOT/remote-root"
+REMOTE_HOME="$TMP_ROOT/remote-home"
+INBOX="$REMOTE_HOME/state/parent-route/lab.inbox"
+JOBS="$TMP_ROOT/remote-jobs"
+DOCTOR_LOG="$TMP_ROOT/doctor.log"
+HERDR_STATE="$TMP_ROOT/herdr.state"
+HERDR_LOG="$TMP_ROOT/herdr.log"
+SSH_LOG="$TMP_ROOT/ssh.log"
+LINK="$TMP_ROOT/host-availability"
+FAKEBIN=$(fm_fakebin "$TMP_ROOT/fake")
+WATCH_PID=
+KEEPER=
+mkdir -p "$PARENT/data" "$PARENT/state" "$PARENT/config" "$PARENT/projects" "$REMOTE_ROOT" "$TMP_ROOT/claims"
+
+cleanup() {
+  local pid
+  touch "$TMP_ROOT/keeper.stop"
+  [ -z "$WATCH_PID" ] || kill "$WATCH_PID" 2>/dev/null || true
+  FM_HOME="$PARENT" FM_PROCEVENT_CLAIM_ROOT="$TMP_ROOT/claims" \
+    "$ROOT/bin/fm-procevent.sh" sweep-home >/dev/null 2>&1 || true
+  pid=$(cat "$JOBS/worker.pid" 2>/dev/null || true)
+  if [ -n "$pid" ]; then
+    (. "$ROOT/bin/fm-remote-job-lib.sh"; fm_remote_job_stop_worker_tree "$pid") || true
+  fi
+  [ -z "$KEEPER" ] || wait "$KEEPER" 2>/dev/null || true
+  chmod -R u+w "$TMP_ROOT" 2>/dev/null || true
+  rm -rf -- "$TMP_ROOT"
+}
+trap cleanup EXIT
+
+(cd "$ROOT" && tar --exclude=.git --exclude=.no-mistakes --exclude=data --exclude=state --exclude=config -cf - .) \
+  | (cd "$REMOTE_ROOT" && tar -xf -)
+# tests/fm-remote-doctor.test.sh owns the real doctor; here it only has to show
+# whether it was reached through the real entrypoint.
+cat > "$REMOTE_ROOT/bin/fm-remote-doctor.sh" <<SH
+#!/usr/bin/env bash
+printf 'doctor %s\n' "\$*" >> "$DOCTOR_LOG"
+printf 'ok: remote second-mate readiness confirmed on this host\n'
+SH
+chmod +x "$REMOTE_ROOT/bin/fm-remote-doctor.sh"
+install_remote_herdr_fixture "$REMOTE_ROOT" "$HERDR_STATE" "$HERDR_LOG" \
+  "$TMP_ROOT/herdr-send-fail" "$TMP_ROOT/herdr.sock"
+ln -s "$(command -v tasks-axi)" "$REMOTE_ROOT/bin/tasks-axi"
+ln -s "$(command -v node)" "$REMOTE_ROOT/bin/node"
+git -C "$REMOTE_ROOT" init -q -b main
+git -C "$REMOTE_ROOT" config user.email test@example.com
+git -C "$REMOTE_ROOT" config user.name Test
+git -C "$REMOTE_ROOT" add .
+git -C "$REMOTE_ROOT" commit -qm fixture
+git init -q --bare "$TMP_ROOT/origin.git"
+git -C "$REMOTE_ROOT" remote add origin "file://$TMP_ROOT/origin.git"
+git -C "$REMOTE_ROOT" push -q -u origin main
+git --git-dir="$TMP_ROOT/origin.git" symbolic-ref HEAD refs/heads/main
+printf 'codex\n' > "$PARENT/config/secondmate-harness"
+printf '# Projects\n' > "$PARENT/data/projects.md"
+printf '## In flight\n\n## Queued\n- [ ] item-one - First item (kind: ship)\n- [ ] item-two - Second item (kind: ship)\n\n## Done\n' \
+  > "$PARENT/data/backlog.md"
+
+# Modes: normal; asleep = no answer at all; cut-send = the send runs, then the
+# connection drops and the host closes behind it.
+cat > "$FAKEBIN/fake-ssh" <<'SH'
+#!/usr/bin/env bash
+mode=$(cat "$FM_FAKE_MODE" 2>/dev/null || true)
+while [ "$#" -gt 0 ]; do case "$1" in -o) shift 2 ;; --) shift; break ;; *) exit 90 ;; esac; done
+shift 2
+argv=$(perl -MMIME::Base64=decode_base64 -e 'print join(" ", (split /\0/, decode_base64($ARGV[0]))[0..1])' "$4")
+printf '%s\n' "$argv" >> "$FM_FAKE_SSH_LOG"
+cd / || exit 91
+[ "$mode" != asleep ] || exit 255
+if [ "$mode" = cut-send ] && [ "$argv" = 'fm-remote-secondmate-control.sh send' ]; then
+  "$FM_FAKE_ENTRYPOINT" "$@" >/dev/null 2>&1
+  printf 'closed game\n' > "$FM_FAKE_WANT"
+  while ! grep -q effective=closed "$FM_HOST_AVAILABILITY_LINK"; do sleep 0.05; done
+  printf normal > "$FM_FAKE_MODE"
+  exit 255
+fi
+exec "$FM_FAKE_ENTRYPOINT" "$@"
+SH
+chmod +x "$FAKEBIN/fake-ssh"
+
+lent_env() {
+  FM_HOME="$PARENT" FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_PROCEVENT_CLAIM_ROOT="$TMP_ROOT/claims" \
+    FM_SSH_BIN="$FAKEBIN/fake-ssh" FM_FAKE_SSH_LOG="$SSH_LOG" FM_FAKE_MODE="$TMP_ROOT/mode" \
+    FM_FAKE_WANT="$TMP_ROOT/want" FM_FAKE_ENTRYPOINT="$REMOTE_ROOT/bin/fm-remote-entrypoint.sh" \
+    FM_HOST_AVAILABILITY_LINK="$LINK" FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux \
+    FM_REMOTE_JOB_STATE_ROOT="$JOBS" FM_SEND_SETTLE=0 FM_SEND_SLEEP=0 \
+    FM_REMOTE_REPLY_WAIT_SECONDS=5 "$@"
+}
+
+# The host's own service: rewrites the state line from the wanted state.
+keeper() {
+  local effective reason
+  while [ ! -e "$TMP_ROOT/keeper.stop" ]; do
+    read -r effective reason < "$TMP_ROOT/want"
+    printf 'v=1 mode=lend effective=%s reason=%s power=away since=1 updated=%s\n' \
+      "$effective" "$reason" "$(date +%s)" > "$TMP_ROOT/state-line.tmp"
+    mv -f "$TMP_ROOT/state-line.tmp" "$TMP_ROOT/state-line"
+    sleep 0.2
+  done
+}
+host() { # <effective> <reason>
+  printf '%s %s\n' "$1" "$2" > "$TMP_ROOT/want"
+  until grep -q "effective=$1 reason=$2" "$TMP_ROOT/state-line" 2>/dev/null; do sleep 0.05; done
+}
+printf 'open ok\n' > "$TMP_ROOT/want"
+printf normal > "$TMP_ROOT/mode"
+ln -s "$TMP_ROOT/state-line" "$LINK"
+keeper & KEEPER=$!
+
+records() { find "$INBOX" -name '*.msg' 2>/dev/null | wc -l | tr -d ' '; }
+bodies() { find "$INBOX" -name '*.msg' -exec cat {} + 2>/dev/null; }
+held() { find "$PARENT/state/send-queue" -maxdepth 1 -name '*.pending' 2>/dev/null | wc -l | tr -d ' '; }
+count() { if [ -f "$2" ]; then grep -c -- "$1" "$2" || true; else echo 0; fi; } # <pattern> <file>
+tabs() { count '^tab create' "$HERDR_LOG"; }
+reached() { count "$1" "$SSH_LOG"; }
+
+watch_start() {
+  touch "$PARENT/state/home-summary.json"
+  FM_SECONDMATE_LIVENESS_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 \
+    FM_HEARTBEAT=999999 lent_env exec "$ROOT/bin/fm-watch.sh" \
+    > "$TMP_ROOT/watch.out" 2> "$TMP_ROOT/watch.err" &
+  WATCH_PID=$!
+}
+watch_stop() {
+  kill "$WATCH_PID" 2>/dev/null || true
+  wait "$WATCH_PID" 2>/dev/null || true
+  WATCH_PID=
+}
+# Supervise for <seconds>, or until <function> succeeds. A watcher that exits on
+# a wake is restarted, as the real supervision cycle does.
+supervise() { # <seconds> [function]
+  local deadline=$((SECONDS + $1))
+  [ -n "$WATCH_PID" ] || watch_start
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if [ -n "${2:-}" ] && "$2"; then break; fi
+    if ! kill -0 "$WATCH_PID" 2>/dev/null; then
+      cat "$TMP_ROOT/watch.out" >> "$TMP_ROOT/wakes"
+      watch_start
+    fi
+    sleep 0.2
+  done
+  watch_stop
+  cat "$TMP_ROOT/watch.out" >> "$TMP_ROOT/wakes"
+}
+
+lent_env env FM_SECONDMATE_CHARTER='Overflow work.' FM_SECONDMATE_SCOPE='overflow' \
+  "$ROOT/bin/fm-remote-home-seed.sh" lab lent-pc "$REMOTE_ROOT" "$REMOTE_HOME" --no-projects \
+  > "$TMP_ROOT/seed.out" 2>&1 || fail "seeding failed: $(cat "$TMP_ROOT/seed.out")"
+
+# --- 1. launch ---------------------------------------------------------------
+host closed mode-mine
+: > "$DOCTOR_LOG"
+rc=0
+lent_env "$ROOT/bin/fm-spawn.sh" lab --secondmate > "$TMP_ROOT/spawn.out" 2>&1 || rc=$?
+expect_code 75 "$rc" "launch on a closed host"
+assert_grep 'deferred: remote secondmate lab was not launched on lent-pc: the owner has the PC' \
+  "$TMP_ROOT/spawn.out" "a deferred launch did not say why"
+[ ! -s "$DOCTOR_LOG" ] || fail "a closed host was checked or repaired: $(cat "$DOCTOR_LOG")"
+[ "$(tabs)" = 0 ] || fail "a closed host was launched on"
+assert_absent "$PARENT/state/lab.meta" "a deferred launch published a task record"
+host open ok
+lent_env "$ROOT/bin/fm-spawn.sh" lab --secondmate > "$TMP_ROOT/spawn.out" 2>&1 \
+  || fail "launch on an open host failed: $(cat "$TMP_ROOT/spawn.out")"
+pass "a launch on a closed host defers and touches nothing; the same launch works once open"
+
+# --- 2. quiet while closed ---------------------------------------------------
+host frozen game
+pane=$(sed -n 's/^herdr_pane_id=//p' "$REMOTE_HOME/state/parent-route/lab.meta")
+jq --arg p "$pane" '.typed |= with_entries(select(.key != $p)) | .working |= with_entries(select(.key != $p))' \
+  "$HERDR_STATE" > "$TMP_ROOT/dead" && mv "$TMP_ROOT/dead" "$HERDR_STATE"
+: > "$DOCTOR_LOG"
+tabs_before=$(tabs)
+rm -f "$PARENT/state/.wake-queue"
+BOOT=$(lent_env "$ROOT/bin/fm-bootstrap.sh" 2>&1)
+assert_contains "$BOOT" 'BOOTSTRAP_INFO: secondmate lab: waiting for lent-pc: the owner is gaming' \
+  "session start did not record the wait"
+for alarm in SECONDMATE_LIVENESS SECONDMATE_SYNC NUDGE_SECONDMATES; do
+  assert_not_contains "$BOOT" "$alarm: secondmate lab" "session start raised $alarm for a frozen host"
+done
+[ ! -s "$DOCTOR_LOG" ] || fail "session start ran the readiness check or repair on a frozen host"
+: > "$TMP_ROOT/wakes"
+supervise 6
+printf asleep > "$TMP_ROOT/mode"
+supervise 4
+printf normal > "$TMP_ROOT/mode"
+[ ! -s "$PARENT/state/.wake-queue" ] || fail "a closed host raised a wake: $(cat "$PARENT/state/.wake-queue")"
+assert_no_grep 'secondmate lab' "$TMP_ROOT/wakes" "a closed host was reported"
+[ "$(tabs)" = "$tabs_before" ] || fail "a dead endpoint was relaunched on a frozen host"
+assert_absent "$PARENT/state/.secondmate-relaunch-lab" "a frozen host spent a relaunch attempt"
+pass "a frozen or sleeping host raises nothing, repairs nothing, and relaunches nothing"
+
+# --- 5. what a person sees ---------------------------------------------------
+STATE_LINE=$(lent_env "$ROOT/bin/fm-crew-state.sh" lab)
+assert_contains "$STATE_LINE" 'state: paused' "crew state did not read a frozen host as a wait"
+assert_contains "$STATE_LINE" 'the owner is gaming' "crew state did not say why"
+VIEW=$(lent_env "$ROOT/bin/fm-fleet-view.sh")
+assert_contains "$VIEW" 'waiting: the owner is gaming' "the fleet view did not say the owner is gaming"
+host closed mode-mine
+VIEW=$(lent_env "$ROOT/bin/fm-fleet-view.sh")
+assert_contains "$VIEW" 'waiting: the owner has the PC' "the fleet view did not say the owner has the PC"
+pass "the fleet view and crew state say who has the PC"
+
+# --- 3. held requests --------------------------------------------------------
+before=$(records)
+for text in 'first held request' 'second held request'; do
+  rc=0
+  lent_env "$ROOT/bin/fm-send.sh" fm-lab "$text" 2> "$TMP_ROOT/send.err" || rc=$?
+  expect_code 4 "$rc" "request to a closed host"
+  assert_grep 'Do not resend' "$TMP_ROOT/send.err" "a held request did not say it is held"
+done
+[ "$(held)" = 2 ] || fail "expected 2 held requests, found $(held)"
+sends=$(reached 'control.sh send')
+FM_PENDING_REPLY_GRACE_SECS=0 supervise 5
+[ "$(held)" = 2 ] || fail "a held request left the outbox while the host was closed"
+[ "$(records)" = "$before" ] || fail "a request reached a closed host"
+[ "$(reached 'control.sh send')" = "$sends" ] || fail "held requests were retried against a closed host"
+[ "$(count pending-reply "$PARENT/state/lab.status")" = 0 ] || fail "a held request was escalated as lost"
+[ ! -s "$PARENT/state/.wake-queue" ] || fail "holding requests raised a wake"
+
+# Reopening delivers both once, in order, and only then recovers the endpoint.
+host open ok
+all_delivered() { [ "$(held)" = 0 ]; }
+supervise 60 all_delivered
+[ "$(held)" = 0 ] || fail "reopening did not deliver the held requests: $(cat "$TMP_ROOT/watch.err")"
+supervise 5
+[ "$(bodies | grep -c 'first held request')" = 1 ] || fail "the first request was not recorded exactly once"
+[ "$(bodies | grep -c 'second held request')" = 1 ] || fail "the second request was not recorded exactly once"
+first=$(grep -l 'first held request' "$INBOX"/*.msg "$INBOX"/handled/*.msg 2>/dev/null)
+second=$(grep -l 'second held request' "$INBOX"/*.msg "$INBOX"/handled/*.msg 2>/dev/null)
+[[ "${first##*/}" < "${second##*/}" ]] || fail "held requests were delivered out of order"
+[ "$(tabs)" -gt "$tabs_before" ] || fail "the dead endpoint was not relaunched after reopening"
+pass "requests held while closed deliver in order, exactly once, on reopening"
+
+printf cut-send > "$TMP_ROOT/mode"
+rc=0
+lent_env "$ROOT/bin/fm-send.sh" fm-lab 'request cut off mid-delivery' 2> "$TMP_ROOT/send.err" || rc=$?
+expect_code 4 "$rc" "request cut off by the host closing"
+[ "$(bodies | grep -c 'request cut off mid-delivery')" = 1 ] || fail "the cut-off fixture did not land its first attempt"
+host open ok
+supervise 60 all_delivered
+[ "$(held)" = 0 ] || fail "the cut-off request was not settled after reopening"
+[ "$(bodies | grep -c 'request cut off mid-delivery')" = 1 ] || fail "a cut-off request was recorded twice"
+pass "a request that landed before its attempt was cut off is not recorded twice"
+
+# --- 6. the reply listener ---------------------------------------------------
+CAUGHT_UP="$PARENT/state/remote-replies/lab.caught-up"
+listen() { FM_REMOTE_REPLY_WAIT_SECONDS=1 lent_env "$ROOT/bin/fm-procevent-remote-reply.sh" source lab > "$TMP_ROOT/listen.out" 2>&1; }
+host closed mode-mine
+rm -f "$CAUGHT_UP"
+rc=0; listen || rc=$?
+expect_code 75 "$rc" "a refused read must relisten"
+[ ! -s "$TMP_ROOT/listen.out" ] || assert_no_grep '^schema=' "$TMP_ROOT/listen.out" "a refused read produced a delta"
+assert_absent "$CAUGHT_UP" "a closed host was recorded as caught up"
+host open ok
+lent_env "$ROOT/bin/fm-on.sh" lab fm-host-availability.sh status > /dev/null || fail "status failed on an open host"
+rm -f "$PARENT/state/.host-availability-lab"
+rc=0; listen || rc=$?
+expect_code 75 "$rc" "a quiet window on an open host"
+assert_present "$CAUGHT_UP" "a genuinely quiet window was not recorded as caught up"
+pass "a refused reply read relistens without claiming the channel is caught up"
+
+# --- 4. backlog handoff ------------------------------------------------------
+host closed mode-mine
+cp "$PARENT/data/backlog.md" "$TMP_ROOT/backlog.before"
+rc=0
+lent_env "$ROOT/bin/fm-backlog-handoff.sh" lab item-one > "$TMP_ROOT/handoff.out" 2>&1 || rc=$?
+expect_code 75 "$rc" "handoff to a closed host"
+cmp -s "$TMP_ROOT/backlog.before" "$PARENT/data/backlog.md" || fail "a deferred handoff changed the queue"
+assert_absent "$PARENT/data/handoff/lab.outbox.md" "a deferred handoff staged an outbox"
+
+# Staged earlier, then the host closed: the outbox waits and finishes by itself.
+mkdir -p "$PARENT/data/handoff"
+printf '## In flight\n\n## Queued\n- [ ] item-three - Staged item (kind: ship)\n\n## Done\n' \
+  > "$PARENT/data/handoff/lab.outbox.md"
+lent_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/handoff.out" 2>&1 || true
+assert_grep 'waits in its outbox: the owner has the PC' "$TMP_ROOT/handoff.out" "a held outbox did not say why"
+assert_present "$PARENT/data/handoff/lab.outbox.md" "a held outbox was released"
+BOOT=$(lent_env "$ROOT/bin/fm-bootstrap.sh" 2>&1)
+assert_not_contains "$BOOT" 'SECONDMATE_HANDOFF: secondmate lab' "a held outbox was raised as a problem"
+host open ok
+outbox_gone() { [ ! -e "$PARENT/data/handoff/lab.outbox.md" ]; }
+supervise 90 outbox_gone
+outbox_gone || fail "reopening did not finish the held handoff"
+[ "$(grep -c 'item-three' "$REMOTE_HOME/data/backlog.md")" = 1 ] || fail "the held item was not received exactly once"
+pass "a handoff to a closed host stays queued, and a staged one finishes on reopening"

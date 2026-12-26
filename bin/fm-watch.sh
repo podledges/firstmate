@@ -1072,6 +1072,24 @@ EOF
   return 0
 }
 
+# A backlog handoff its host refused leaves a held marker
+# (bin/fm-backlog-handoff.sh). Finish it once the host is lent again. The marker
+# goes first, so one reopening is one attempt; a repeat refusal writes it again.
+secondmate_held_handoff_resume() {
+  local marker id resume=0
+  for marker in "$STATE"/.backlog-handoff-*.held; do
+    [ -f "$marker" ] && [ ! -L "$marker" ] || continue
+    id=${marker##*/.backlog-handoff-}
+    id=${id%.held}
+    fm_host_availability_noted_closed "$STATE" "$id" && continue
+    rm -f -- "$marker" && resume=1
+  done
+  [ "$resume" -eq 1 ] || return 0
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" fm_run_timed "$SECONDMATE_LIVENESS_TIMEOUT" \
+    "$SCRIPT_DIR/fm-backlog-handoff.sh" --resume-pending </dev/null >/dev/null 2>&1 \
+    || triage_log "held backlog handoff could not be finished; it stays in its outbox"
+}
+
 # The ordinary-supervision half of the secondmate liveness guarantee, paired
 # with bin/fm-bootstrap.sh's session-start sweep over the shared library in
 # bin/fm-secondmate-liveness-lib.sh (which owns the state contract, the remote
@@ -1122,6 +1140,8 @@ secondmate_liveness_tick() {
         elif fm_secondmate_liveness_relaunch "$meta" "$id" "$SECONDMATE_LIVENESS_TIMEOUT"; then
           reason="check: secondmate $id auto-relaunched after $FM_SM_LIVE_CAUSE ($FM_SM_LIVE_WHERE)"
           notify_key="secondmate-relaunch-$id-$now"
+        elif [ "$FM_SM_LIVE_STATUS" = deferred ]; then
+          triage_log "secondmate $id liveness: $FM_SM_LIVE_REASON"
         elif [ "$FM_SM_LIVE_STATUS" = skipped ]; then
           err=$FM_SM_LIVE_REASON
         else
@@ -1140,7 +1160,7 @@ secondmate_liveness_tick() {
           fi
         fi
         ;;
-      skipped)
+      skipped|deferred)
         triage_log "secondmate $id liveness: $FM_SM_LIVE_REASON"
         ;;
     esac
@@ -1160,6 +1180,7 @@ secondmate_liveness_tick() {
       failed=1
     fi
   done
+  secondmate_held_handoff_resume
   [ -z "$first_reason" ] || wake "$first_reason"
   [ "$failed" -eq 0 ]
 }

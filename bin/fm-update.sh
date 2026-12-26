@@ -74,6 +74,8 @@ SECONDMATES_MD="$FM_HOME/data/secondmates.md"
 . "$SCRIPT_DIR/fm-ff-lib.sh"
 # shellcheck source=bin/fm-secondmate-restart-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-restart-lib.sh"
+# shellcheck source=bin/fm-host-availability-lib.sh
+. "$SCRIPT_DIR/fm-host-availability-lib.sh"
 
 "$SCRIPT_DIR/fm-guard.sh" || true
 
@@ -226,6 +228,9 @@ if [ -f "$SECONDMATES_MD" ]; then
             ;;
           *) echo "remote secondmate $id: skipped on $SECONDMATE_REGISTRY_HOST: malformed update result" >&2 ;;
         esac
+      elif [ "$?" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
+        fm_host_unavailable_parse "$remote_out"
+        echo "remote secondmate $id: deferred on $SECONDMATE_REGISTRY_HOST: $(fm_host_unavailable_phrase); update again once it is lent" >&2
       else
         echo "remote secondmate $id: skipped on $SECONDMATE_REGISTRY_HOST: ${remote_out%%$'\n'*}" >&2
       fi

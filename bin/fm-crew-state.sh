@@ -33,6 +33,7 @@
 #      the remote host is asked for the endpoint's recovery-grade state
 #      (fm-on.sh + fm-remote-secondmate-control.sh state). alive falls through
 #      to the routed status log; dead/missing report the remote verdict; an
+#      host its owner has not lent reports paused with who has it; an
 #      unreachable or unreadable remote reports unknown-remote, never a false
 #      gone/dead.
 #   2. Matching no-mistakes run for this crew's branch AND current code identity,
@@ -280,10 +281,18 @@ LOG_VERB=$(status_line_verb "$LOG_LINE")
 # down or dead mate; only the remote host's own dead/missing verdict may say
 # the endpoint is actually gone.
 if [ -n "$REMOTE_HOST" ]; then
-  if ! REMOTE_STATE=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-on.sh" "$ID" \
-    fm-remote-secondmate-control.sh state "$ID" < /dev/null 2>/dev/null); then
-    REMOTE_STATE=
+  # A host its owner has not lent is a declared wait, not an unreadable mate.
+  # shellcheck source=bin/fm-host-availability-lib.sh
+  . "$SCRIPT_DIR/fm-host-availability-lib.sh"
+  REMOTE_RC=0
+  REMOTE_STATE=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-on.sh" "$ID" \
+    fm-remote-secondmate-control.sh state "$ID" < /dev/null 2>/dev/null) || REMOTE_RC=$?
+  if { [ "$REMOTE_RC" -eq "$FM_HOST_UNAVAILABLE_EXIT" ] \
+      && fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$ID"; } \
+    || { [ "$REMOTE_RC" -eq 255 ] && fm_host_availability_noted_closed "$STATE" "$ID"; }; then
+    emit paused remote-endpoint "waiting for $REMOTE_HOST: $(fm_host_unavailable_phrase)"
   fi
+  [ "$REMOTE_RC" -eq 0 ] || REMOTE_STATE=
   REMOTE_STATE=$(printf '%s\n' "$REMOTE_STATE" | tail -1)
   case "$REMOTE_STATE" in
     alive)

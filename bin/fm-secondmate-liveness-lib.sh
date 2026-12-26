@@ -26,6 +26,12 @@
 # live one - and an unreachable remote host is never evidence of death, so a
 # remote route is never replaced by a local endpoint.
 #
+# A remote host its owner has not lent right now answers neither: the probe reads
+# `deferred`, nothing is repaired or relaunched, and nothing is raised. An
+# unreachable host whose last answer was that refusal stays deferred, because a
+# PC its owner took back may be asleep. bin/fm-host-availability-lib.sh owns that
+# answer and the remembered note this probe keeps current.
+#
 # Relaunch goes through `bin/fm-spawn.sh <id> --secondmate` with
 # FM_SPAWN_NO_GUARD=1, the same guarded path every recovery uses. That path
 # re-resolves placement from the task's own metadata and registry route, so a
@@ -100,7 +106,8 @@ fm_sm_live_first_line() {
 # `attempt` rows inside its window and after the last `rearmed` row; the whole
 # file is the durable per-mate relaunch record the captain can count to see
 # frequency. Fails when the row cannot be appended.
-fm_secondmate_liveness_ledger_add() {  # <id> <attempt|relaunched|failed|rearmed>
+# A `deferred` row takes back its own attempt: the host closed under it.
+fm_secondmate_liveness_ledger_add() {  # <id> <attempt|relaunched|failed|deferred|rearmed>
   printf '%s\t%s\n' "$(date +%s)" "$2" >> "$STATE/.secondmate-relaunch-$1" 2>/dev/null
 }
 
@@ -117,25 +124,35 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
   now=$(date +%s)
   cutoff=$((now - window))
   awk -F '\t' -v cutoff="$cutoff" \
-    '$2 == "rearmed" { n = 0; next } $1 ~ /^[0-9]+$/ && $1 >= cutoff && $2 == "attempt" { n++ } END { print n + 0 }' \
+    '$2 == "rearmed" { n = 0; next } $1 ~ /^[0-9]+$/ && $1 >= cutoff && $2 == "attempt" { n++ } $1 ~ /^[0-9]+$/ && $1 >= cutoff && $2 == "deferred" && n > 0 { n-- } END { print n + 0 }' \
     "$ledger" 2>/dev/null
+}
+
+fm_sm_live_defer() {  # <id> <remote-host> [refusal-output]
+  [ -z "${3:-}" ] || fm_host_availability_note "$STATE" "$1" "$3" || true
+  FM_SM_LIVE_STATUS=deferred
+  FM_SM_LIVE_STATE=deferred
+  FM_SM_LIVE_REASON="waiting for $2: $(fm_host_unavailable_phrase)"
 }
 
 # fm_secondmate_liveness_probe <meta> <id> <full|poll>
 #
 # Read-only probe of one registered secondmate's recorded endpoint. Populates:
 #
-#   FM_SM_LIVE_STATUS  silent | alive | relaunchable | skipped
+#   FM_SM_LIVE_STATUS  silent | alive | relaunchable | skipped | deferred
 #   FM_SM_LIVE_STATE   the raw classifier/state word
 #   FM_SM_LIVE_KILL    1 when relaunch must first kill a confirmed-dead local
 #                      endpoint (its shell husk occupies the name)
 #   FM_SM_LIVE_CAUSE   relaunch cause phrase, on relaunchable
 #   FM_SM_LIVE_WHERE   backend=<b> or host=<h>, on relaunchable
-#   FM_SM_LIVE_REASON  exact skip suffix, on skipped
+#   FM_SM_LIVE_REASON  exact skip suffix, on skipped; why the host is not
+#                      available, on deferred
 #   FM_SM_LIVE_LINE    verbose already-live line body, on alive
 #
 # `silent` means the meta records no endpoint at all - that shape is owned by
 # secondmate-provisioning recovery, not liveness.
+#
+# A remote probe also records or clears the host's remembered availability.
 #
 # The caller must hold fm_secondmate_liveness_lock for <id> whenever a
 # relaunchable verdict could be acted on.
@@ -152,10 +169,19 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
     if [ "$mode" = full ]; then
       remote_rc=0
       fm_remote_readiness_ensure "$FM_SM_LIVE_LIB_DIR" "$id" || remote_rc=$?
+      if [ "$remote_rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
+        fm_sm_live_defer "$id" "$remote_host" "$FM_REMOTE_READINESS_OUT"
+        return 0
+      fi
       if [ "$remote_rc" -eq 255 ]; then
+        if fm_host_availability_noted_closed "$STATE" "$id"; then
+          fm_sm_live_defer "$id" "$remote_host"
+          return 0
+        fi
         FM_SM_LIVE_REASON="remote host unavailable or endpoint state unknown; route preserved on $remote_host"
         return 0
       fi
+      fm_host_availability_note_clear "$STATE" "$id" || true
       if [ "$remote_rc" -ne 0 ]; then
         readiness_reason=$(printf '%s\n' "$FM_REMOTE_READINESS_OUT" \
           | awk '/^check [^=]+=(fixable|human):|^action:|^error:/ { print; exit }')
@@ -170,10 +196,21 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
     else
       remote_rc=$?
     fi
+    if [ "$remote_rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
+      # The refusal's own words went with stderr, so ask the host why.
+      fm_host_availability_ask_closed "$FM_SM_LIVE_LIB_DIR" "$STATE" "$id" || fm_host_unavailable_parse ''
+      fm_sm_live_defer "$id" "$remote_host"
+      return 0
+    fi
     if [ "$remote_rc" -eq 255 ]; then
+      if fm_host_availability_noted_closed "$STATE" "$id"; then
+        fm_sm_live_defer "$id" "$remote_host"
+        return 0
+      fi
       FM_SM_LIVE_REASON="remote host unavailable or endpoint state unknown; route preserved on $remote_host"
       return 0
     fi
+    fm_host_availability_note_clear "$STATE" "$id" || true
     if [ "$remote_rc" -ne 0 ]; then
       FM_SM_LIVE_REASON="remote endpoint probe unreadable on $remote_host"
       return 0
@@ -273,6 +310,8 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
 # FM_SM_LIVE_OUT and the status in FM_SM_LIVE_RC. When the ledger cannot be
 # read or the attempt row cannot be appended, nothing is killed or spawned: the verdict becomes
 # FM_SM_LIVE_STATUS=skipped with FM_SM_LIVE_REASON set and this returns 1.
+# A spawn that answers 75 found the host no longer available: the verdict becomes
+# `deferred`, the attempt is taken back, and this returns 1.
 # Caller holds the liveness lock and owns reporting.
 fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
   local meta=$1 id=$2 timeout=${3:-}
@@ -308,6 +347,11 @@ fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
   FM_SM_LIVE_RC=$rc
   if [ "$rc" -eq 0 ]; then
     fm_secondmate_liveness_ledger_add "$id" relaunched || true
+  elif [ "$rc" -eq 75 ]; then
+    fm_secondmate_liveness_ledger_add "$id" deferred || true
+    FM_SM_LIVE_STATUS=deferred
+    FM_SM_LIVE_REASON=$(fm_sm_live_first_line "$FM_SM_LIVE_OUT")
+    return 1
   else
     fm_secondmate_liveness_ledger_add "$id" failed || true
   fi

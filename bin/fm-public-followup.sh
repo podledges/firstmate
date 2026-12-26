@@ -651,6 +651,11 @@ collect_remote_staged_events() {
       rc=1
       continue
     fi
+    if [ "$collect_rc" -eq 69 ]; then # FM_HOST_UNAVAILABLE_EXIT
+      printf 'waiting %s: the host of %s is not lent to Firstmate right now; its terminal result stays retained there until it is\n' \
+        "$id" "$sid"
+      continue
+    fi
     if [ "$collect_rc" -ne 0 ]; then
       printf 'unreached %s: the work home %s refused the collection (exit %s), so its terminal result stays retained there for reconciliation\n' \
         "$id" "$sid" "$collect_rc"

@@ -136,6 +136,8 @@ _FM_PENDING_REPLY_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/n
 # bin/fm-wake-lib.sh's single directed expansion below; a second directive
 # here would re-expand the same transitive graph.
 . "$_FM_PENDING_REPLY_LIB_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-host-availability-lib.sh
+. "$_FM_PENDING_REPLY_LIB_DIR/fm-host-availability-lib.sh"
 
 FM_PENDING_REPLY_SCHEMA='fm-pending-reply.v1'
 FM_PENDING_REPLY_CORR_RE='corr=[A-Fa-f0-9]{16}'
@@ -1018,8 +1020,16 @@ fm_pending_reply_send_recovery() {  # <state-dir> <corr_id>
     if [ -z "$parent_home" ] || [ ! -d "$parent_home" ]; then
       send_status=1
     elif ! env FM_HOME="$parent_home" FM_PENDING_REPLY_EXISTING_CORR="$corr" \
+      FM_SEND_NO_DEFER_QUEUE=1 \
       "$_FM_PENDING_REPLY_LIB_DIR/fm-send.sh" "$task_id" "$msg"; then
       send_status=1
+      if fm_pending_reply_target_is_remote "$state" "$task_id" \
+        && fm_host_availability_noted_closed "$state" "$task_id"; then
+        # The host closed first. Nothing was asked, so the one recovery is unspent.
+        fm_pending_reply_set "$rec" recovery_attempted_epoch "" || return 1
+        fm_pending_reply_set "$rec" phase awaiting_report
+        return 1
+      fi
     fi
   fi
   if [ "$send_status" = 0 ]; then
@@ -1636,6 +1646,8 @@ fm_pending_reply_tick() {  # <state-dir>
       sm_home=$(fm_meta_get "$meta" home)
       harness=$(fm_meta_get "$meta" harness)
       if [ -n "$remote_host" ]; then
+        # A host that is not lent runs nothing, so its mate is not late.
+        ! fm_host_availability_noted_closed "$state" "$task_id" || continue
         target="remote:$task_id"
         sm_home=
       fi

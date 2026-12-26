@@ -95,6 +95,8 @@ DOCUMENT_LOCAL_FAILURE=2
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 # shellcheck source=bin/fm-pending-reply-lib.sh
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
+# shellcheck source=bin/fm-host-availability-lib.sh
+. "$SCRIPT_DIR/fm-host-availability-lib.sh"
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,66p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
@@ -305,9 +307,22 @@ WINDOW_CLOSED_EMPTY=75
 # channel being caught up, so it records no watermark.
 JOB_PREEMPTED=76
 
+# A host its owner has not lent refuses the read with its own status. That proves
+# neither that the channel is caught up nor that it is broken, so nothing is
+# recorded and the runner relistens, as after a preempted window. The next window
+# first waits for the host's note to clear, so a closed host is asked at most
+# once per window.
+wait_while_host_closed() { # <id>
+  local deadline=$((SECONDS + WAIT_SECONDS))
+  while fm_host_availability_noted_closed "$STATE" "$1" && [ "$SECONDS" -lt "$deadline" ]; do
+    sleep 1
+  done
+}
+
 cmd_source() {
   local id=${1:-} started rc=0
   validate_id "$id"
+  wait_while_host_closed "$id"
   read_cursor "$id"
   started=$(fm_pending_reply_now)
   "$SCRIPT_DIR/fm-on.sh" "$id" fm-remote-delta-read.sh \
@@ -315,6 +330,9 @@ cmd_source() {
   if [ "$rc" -eq "$WINDOW_CLOSED_EMPTY" ]; then
     fm_pending_reply_note_remote_channel_caught_up "$STATE" "$id" "$started" || true
   elif [ "$rc" -eq "$JOB_PREEMPTED" ]; then
+    rc=$WINDOW_CLOSED_EMPTY
+  elif [ "$rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
+    fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$id" || true
     rc=$WINDOW_CLOSED_EMPTY
   fi
   return "$rc"
@@ -440,7 +458,9 @@ fetch_document() { # <id> <remote-relative> <result-var>
   if [ "$rc" -ne 0 ]; then
     FETCH_DOC_REASON=$(summarize_fetch_reason "$err" "$rel")
     rm -f -- "$tmp" "$err"
-    [ "$rc" -ne "$SSH_UNAVAILABLE" ] || return "$SSH_UNAVAILABLE"
+    # A host that is not lent never ran the reader, which says nothing about
+    # the document, so the delta stays uncommitted and is retried.
+    case "$rc" in "$SSH_UNAVAILABLE"|"$FM_HOST_UNAVAILABLE_EXIT") return "$SSH_UNAVAILABLE" ;; esac
     return 1
   fi
   rm -f -- "$err"

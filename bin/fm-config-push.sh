@@ -14,6 +14,8 @@
 # through their SSH route. Unchanged config and data/captain-shared.md-only
 # updates send no reread unless a previous send failure is pending for that home.
 # Warnings-only skips exit 0; real propagation or reread-send errors exit non-zero.
+# A remote home whose host is not lent right now is reported as deferred, and the
+# run then exits 75 when nothing else failed.
 set -u
 
 usage() {
@@ -30,7 +32,8 @@ This is local-material-only:
     (no message when config is unchanged unless a previous send failure is pending)
   - reports each live home and each inheritable item as pushed, unchanged,
     skipped, or error
-  - exits non-zero for real propagation errors or reread-send failures
+  - exits non-zero for real propagation errors or reread-send failures, and 75
+    when the only thing left undone waits for a host that is not lent
 
 Live homes come from state/*.meta records with kind=secondmate.
 data/secondmates.md is only a fallback for missing home= fields in older or
@@ -78,6 +81,8 @@ SECONDMATES_MD="$DATA/secondmates.md"
 . "$SCRIPT_DIR/fm-config-inherit-lib.sh"
 # shellcheck source=bin/fm-secondmate-nudge-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-nudge-lib.sh"
+# shellcheck source=bin/fm-host-availability-lib.sh
+. "$SCRIPT_DIR/fm-host-availability-lib.sh"
 
 print_item_report() {
   local report=$1 item status reason
@@ -113,6 +118,7 @@ echo "config-push: $FM_HOME -> live secondmate homes"
 
 seen_homes=""
 errors=0
+deferred=0
 while IFS='|' read -r id home _window meta; do
   [ -n "$id" ] || continue
   if [ -z "$home" ]; then
@@ -153,6 +159,7 @@ while IFS='|' read -r id home _window meta; do
       [ "$remote_pending" -eq 0 ] || remote_nudge=1
       if [ "$remote_nudge" -eq 1 ]; then
         if FM_HOME="$FM_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" FM_STATE_OVERRIDE="$STATE" \
+          FM_SEND_NO_DEFER_QUEUE=1 \
           "$SCRIPT_DIR/fm-send.sh" "fm-$id" "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" >/dev/null 2>&1; then
           rm -f -- "$remote_marker"
           echo "  config-reread: sent"
@@ -163,6 +170,11 @@ while IFS='|' read -r id home _window meta; do
       else
         rm -f -- "$remote_marker"
       fi
+    elif [ "$?" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
+      fm_host_availability_note "$STATE" "$id" "$remote_out" || true
+      printf '  deferred: %s; rerun once that host is lent, or its next launch pushes it\n' \
+        "$(fm_host_unavailable_phrase)"
+      deferred=1
     else
       [ -z "$remote_out" ] || printf '%s\n' "$remote_out" | sed 's/^/  /'
       errors=1
@@ -251,4 +263,5 @@ while IFS='|' read -r id home _window meta; do
 done < "$records"
 
 [ "$errors" -eq 0 ] || exit 1
+[ "$deferred" -eq 0 ] || exit 75
 exit 0
