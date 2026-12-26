@@ -58,8 +58,9 @@ REMOTE_HOST=$(fm_meta_get "$META" remote_host)
 RELAUNCH_OUT=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
   relaunch "$ID" "$HARNESS" "$MODEL" "$EFFORT" </dev/null 2>&1) || {
   rc=$?
-  if [ "$rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
-    fm_host_availability_note "$STATE" "$ID" "$RELAUNCH_OUT" || true
+  if { [ "$rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ] \
+      && { fm_host_availability_note "$STATE" "$ID" "$RELAUNCH_OUT" || true; }; } \
+    || { [ "$rc" -eq 255 ] && fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$ID"; }; then
     echo "deferred: $ID was not relaunched on $REMOTE_HOST: $(fm_host_unavailable_phrase)" >&2
     exit 75
   fi

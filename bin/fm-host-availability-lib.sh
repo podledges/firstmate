@@ -48,6 +48,7 @@
 # shellcheck disable=SC2034 # Constants and result globals are read by sourcing callers.
 FM_HOST_UNAVAILABLE_EXIT=69
 FM_HOST_AVAILABILITY_MAX_AGE=10
+FM_HOST_CUT_OFF_PHRASE='this host stopped being available'
 FM_HOST_AVAILABILITY_LINE=
 FM_HOST_AVAILABILITY_EFFECTIVE=
 FM_HOST_AVAILABILITY_REASON=

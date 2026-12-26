@@ -600,7 +600,7 @@ secondmate_sync() {
   # "move on to the next secondmate".
   secondmate_sync_remote_one() {  # <id> <home> <remote-host>
     local id=$1 _home=$2 remote_host=$3
-    local sync_out sync_rc inherit_out nudge_needed remote_marker remote_pending converged out remote_lock remote_generation
+    local sync_out sync_rc inherit_out inherit_rc nudge_needed remote_marker remote_pending converged out remote_lock remote_generation
     remote_lock=$(fm_remote_inherit_transaction_lock_path "$STATE" "$id" 2>/dev/null || true)
     if [ -z "$remote_lock" ] || ! fm_lock_acquire_wait "$remote_lock"; then
       echo "NUDGE_SECONDMATES: secondmate $id: send failed: cannot lock remote inheritance transaction"
@@ -637,9 +637,10 @@ secondmate_sync() {
       case "$sync_out" in synced:*) nudge_needed=1 ;; esac
     else
       sync_rc=$?
-      if [ "$sync_rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
-        fm_host_availability_note "$STATE" "$id" "$sync_out" || true
-        [ "$remote_pending" -eq 1 ] || rm -f "$remote_marker"
+      if { [ "$sync_rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ] \
+          && { fm_host_availability_note "$STATE" "$id" "$sync_out" || true; }; } \
+        || { [ "$sync_rc" -eq 255 ] && fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$id"; }; then
+        [ "$remote_pending" -eq 1 ] || [ "$sync_rc" -eq 255 ] || rm -f "$remote_marker"
         fm_lock_release "$remote_lock" || true
         return 0
       fi
@@ -649,12 +650,16 @@ secondmate_sync() {
     if inherit_out=$(FM_CONFIG_INHERIT_LIVE=1 \
       "$SCRIPT_DIR/fm-remote-inherit-push.sh" "$id" "$remote_generation" 2>&1); then
       if printf '%s\n' "$inherit_out" | grep -Eq '^(pushed|removed):'; then nudge_needed=1; fi
-    elif [ "$?" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
-      # Some files may have landed, so the retry marker stays.
-      fm_host_availability_note "$STATE" "$id" "$inherit_out" || true
-      converged=0
     else
-      echo "SECONDMATE_SYNC: secondmate $id: skipped: remote inheritance failed on $remote_host: $(remote_inherit_failure_reason "$inherit_out")"
+      inherit_rc=$?
+      # Some files may have landed, so the retry marker stays.
+      if { [ "$inherit_rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ] \
+          && { fm_host_availability_note "$STATE" "$id" "$inherit_out" || true; }; } \
+        || { [ "$inherit_rc" -eq 255 ] && fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$id"; }; then
+        :
+      else
+        echo "SECONDMATE_SYNC: secondmate $id: skipped: remote inheritance failed on $remote_host: $(remote_inherit_failure_reason "$inherit_out")"
+      fi
       converged=0
     fi
     [ "$remote_pending" -eq 0 ] || nudge_needed=1

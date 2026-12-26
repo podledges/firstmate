@@ -135,6 +135,19 @@ fm_sm_live_defer() {  # <id> <remote-host> [refusal-output]
   FM_SM_LIVE_REASON="waiting for $2: $(fm_host_unavailable_phrase)"
 }
 
+# 0 when a failed remote probe found the host not lent; records that verdict.
+fm_sm_live_deferred_by() {  # <id> <remote-host> <probe-exit-status>
+  case "$3" in
+    "$FM_HOST_UNAVAILABLE_EXIT")
+      # The refusal's own words went with stderr, so ask the host why.
+      fm_host_availability_ask_closed "$FM_SM_LIVE_LIB_DIR" "$STATE" "$1" || fm_host_unavailable_parse ''
+      ;;
+    255) fm_host_availability_ask_closed "$FM_SM_LIVE_LIB_DIR" "$STATE" "$1" || return 1 ;;
+    *) return 1 ;;
+  esac
+  fm_sm_live_defer "$1" "$2"
+}
+
 # fm_secondmate_liveness_probe <meta> <id> <full|poll>
 #
 # Read-only probe of one registered secondmate's recorded endpoint. Populates:
@@ -174,10 +187,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
         return 0
       fi
       if [ "$remote_rc" -eq 255 ]; then
-        if fm_host_availability_noted_closed "$STATE" "$id"; then
-          fm_sm_live_defer "$id" "$remote_host"
-          return 0
-        fi
+        ! fm_sm_live_deferred_by "$id" "$remote_host" "$remote_rc" || return 0
         FM_SM_LIVE_REASON="remote host unavailable or endpoint state unknown; route preserved on $remote_host"
         return 0
       fi
@@ -196,17 +206,8 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
     else
       remote_rc=$?
     fi
-    if [ "$remote_rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
-      # The refusal's own words went with stderr, so ask the host why.
-      fm_host_availability_ask_closed "$FM_SM_LIVE_LIB_DIR" "$STATE" "$id" || fm_host_unavailable_parse ''
-      fm_sm_live_defer "$id" "$remote_host"
-      return 0
-    fi
+    ! fm_sm_live_deferred_by "$id" "$remote_host" "$remote_rc" || return 0
     if [ "$remote_rc" -eq 255 ]; then
-      if fm_host_availability_noted_closed "$STATE" "$id"; then
-        fm_sm_live_defer "$id" "$remote_host"
-        return 0
-      fi
       FM_SM_LIVE_REASON="remote host unavailable or endpoint state unknown; route preserved on $remote_host"
       return 0
     fi
@@ -225,6 +226,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
           else
             remote_rc=$?
           fi
+          ! fm_sm_live_deferred_by "$id" "$remote_host" "$remote_rc" || return 0
           if [ "$remote_rc" -eq 255 ]; then
             FM_SM_LIVE_REASON="remote host unavailable or endpoint route unknown; route preserved on $remote_host"
             return 0

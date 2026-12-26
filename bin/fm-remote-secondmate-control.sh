@@ -70,7 +70,7 @@ REMOTE_HERDR_SESSION=fm-remote
 # shellcheck source=bin/fm-task-inbox-lib.sh
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
 
-die() { printf 'error: %s\n' "$1" >&2; exit 1; }
+die() { printf 'error: %s\n' "$1" >&2; exit "${2:-1}"; }
 usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 validate_id() { case "$1" in ''|*[!A-Za-z0-9._-]*) die "invalid secondmate id: $1" ;; esac; }
 
@@ -280,7 +280,7 @@ cmd_send() {
   meta=$(meta_path "$id")
   meta_lock=$(fm_meta_lock_path "$meta") || die "remote secondmate metadata lock path is invalid"
   fm_task_inbox_lock_acquire "$meta_lock" \
-    || die "remote secondmate endpoint metadata could not be locked for final delivery validation"
+    || die "remote secondmate endpoint metadata could not be locked for final delivery validation" 70
   if ! remote_endpoint_load "$id"; then
     fm_lock_release "$meta_lock"
     die "$REMOTE_ENDPOINT_ERROR"
@@ -296,7 +296,7 @@ cmd_send() {
   # retry or reply-tracking policy from here.
   if ! rec=$(fm_task_inbox_write_idempotent "$CONTROL_STATE" "$id" "$message" "$delivery_mode"); then
     fm_lock_release "$meta_lock"
-    die "steering-inbox record could not be written under $CONTROL_STATE/$id.inbox"
+    die "steering-inbox record could not be written under $CONTROL_STATE/$id.inbox" 70
   fi
   fm_lock_release "$meta_lock"
   case "$rec" in

@@ -1074,20 +1074,29 @@ EOF
 
 # A backlog handoff its host refused leaves a held marker
 # (bin/fm-backlog-handoff.sh). Finish it once the host is lent again. The marker
-# goes first, so one reopening is one attempt; a repeat refusal writes it again.
+# goes first, so a refusal during the resume can write it again; a resume that
+# fails puts it back for the next tick.
 secondmate_held_handoff_resume() {
-  local marker id resume=0
+  local marker id
+  local -a resumed=()
   for marker in "$STATE"/.backlog-handoff-*.held; do
     [ -f "$marker" ] && [ ! -L "$marker" ] || continue
     id=${marker##*/.backlog-handoff-}
     id=${id%.held}
     fm_host_availability_noted_closed "$STATE" "$id" && continue
-    rm -f -- "$marker" && resume=1
+    rm -f -- "$marker" && resumed+=("$marker")
   done
-  [ "$resume" -eq 1 ] || return 0
+  [ "${#resumed[@]}" -gt 0 ] || return 0
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" fm_run_timed "$SECONDMATE_LIVENESS_TIMEOUT" \
-    "$SCRIPT_DIR/fm-backlog-handoff.sh" --resume-pending </dev/null >/dev/null 2>&1 \
-    || triage_log "held backlog handoff could not be finished; it stays in its outbox"
+    "$SCRIPT_DIR/fm-backlog-handoff.sh" --resume-pending </dev/null >/dev/null 2>&1 && return 0
+  for marker in "${resumed[@]}"; do
+    id=${marker##*/.backlog-handoff-}
+    id=${id%.held}
+    [ -e "${FM_DATA_OVERRIDE:-$FM_HOME/data}/handoff/$id.outbox.md" ] \
+      || [ -e "$STATE/.backlog-handoff-$id.wake-pending" ] || continue
+    (umask 077; : > "$marker") || true
+  done
+  triage_log "held backlog handoff could not be finished; it stays in its outbox"
 }
 
 # The ordinary-supervision half of the secondmate liveness guarantee, paired

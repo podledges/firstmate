@@ -636,12 +636,18 @@ handoff_mark_held() { # <secondmate-id>
 
 # 0 when a remote step failed because the host is not lent. Marks the delivery
 # held so the watcher finishes it, and says so.
-handoff_held() { # <secondmate-id> <step-exit-status>
+handoff_held() { # <secondmate-id> <step-exit-status> <step-output>
   case "$2" in
     "$FM_HOST_UNAVAILABLE_EXIT")
       fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$1" || fm_host_unavailable_parse ''
       ;;
-    255) fm_host_availability_noted_closed "$STATE" "$1" || return 1 ;;
+    255)
+      case "$3" in
+        *"$FM_HOST_CUT_OFF_PHRASE"*) ;;
+        *) fm_host_availability_noted_closed "$STATE" "$1" || return 1 ;;
+      esac
+      fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$1" || return 1
+      ;;
     *) return 1 ;;
   esac
   handoff_mark_held "$1" || return 1
@@ -653,7 +659,7 @@ outbox_item_count() { # <path>
 }
 
 remote_deliver_outbox() { # <secondmate-id> <outbox-path>
-  local id=$1 outbox=$2 remote_rel receive_out snapshot bytes hash generation counter counter_tmp current marker wake_rc=0 wake_state=pending step_rc=0
+  local id=$1 outbox=$2 remote_rel receive_out snapshot bytes hash generation counter counter_tmp current marker wake_rc=0 wake_state=pending step_rc=0 put_err
   [ -f "$outbox" ] && [ ! -L "$outbox" ] || {
     echo "error: pending outbox is unavailable or unsafe: $outbox" >&2
     return 1
@@ -717,11 +723,14 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
       return 1
     }
   remote_rel="state/handoff/$id.outbox.md"
-  "$SCRIPT_DIR/fm-on.sh" --stdin "$id" fm-remote-file.sh put "$remote_rel" 1048576 \
-    "$bytes" "$hash" "$generation" <"$snapshot" || step_rc=$?
+  {
+    put_err=$("$SCRIPT_DIR/fm-on.sh" --stdin "$id" fm-remote-file.sh put "$remote_rel" 1048576 \
+      "$bytes" "$hash" "$generation" <"$snapshot" 2>&1 >&3 3>&-) || step_rc=$?
+  } 3>&1
+  [ -z "$put_err" ] || printf '%s\n' "$put_err" >&2
   if [ "$step_rc" -ne 0 ]; then
     rm -f -- "$snapshot"
-    ! handoff_held "$id" "$step_rc" || return 75
+    ! handoff_held "$id" "$step_rc" "$put_err" || return 75
     echo "error: handoff transfer to $id was unavailable or completion is unknown; outbox preserved at $outbox" >&2
     return 1
   fi
@@ -729,7 +738,7 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
   receive_out=$("$SCRIPT_DIR/fm-on.sh" "$id" fm-backlog-receive.sh \
     "$remote_rel" "$bytes" "$hash" "$generation" </dev/null 2>&1) || step_rc=$?
   if [ "$step_rc" -ne 0 ]; then
-    ! handoff_held "$id" "$step_rc" || return 75
+    ! handoff_held "$id" "$step_rc" "$receive_out" || return 75
     [ -z "$receive_out" ] || printf '%s\n' "$receive_out" >&2
     echo "error: handoff receipt by $id was unavailable or completion is unknown; outbox preserved at $outbox" >&2
     return 1
@@ -858,6 +867,10 @@ remote_handoff() { # <secondmate-id> <keys...>
   if [ "${#to_move[@]}" -gt 0 ] && [ -f "$outbox" ] &&
     [ "$(outbox_item_count "$outbox")" -gt 0 ]; then
     remote_deliver_outbox "$id" "$outbox" || {
+      if [ "$?" -eq 75 ]; then
+        echo "deferred: nothing new was staged for secondmate $id; still queued here: ${to_move[*]}" >&2
+        return 75
+      fi
       echo "error: previous remote handoff for secondmate $id could not be completed; nothing new was staged" >&2
       return 1
     }

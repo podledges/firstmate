@@ -646,7 +646,8 @@ The primary can give a lent host back, and has no way to ask for it.
 `fm-host-availability.sh` has no verb that opens a host, and it passes no argument to the yield hook.
 Keep it that way when setting up a lent host:
 
-- Restrict the primary's SSH key for that account to `fm-remote-entrypoint.sh`, and give the account no right to turn lending on.
+- The guarantee comes from the host: its own mode service identifies the calling account and refuses a request to lend from the account the primary logs in as, and that account has no `sudo`.
+  A key-level command restriction is not part of this design.
 - Never store on the primary a credential that can turn lending on, such as the token of the owner's own remote control for that host.
 
 These rules cover this route only.

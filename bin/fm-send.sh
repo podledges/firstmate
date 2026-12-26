@@ -472,6 +472,15 @@ if [ -n "${FM_SEND_DEFERRED_TARGET:-}" ] && [ "$T" != "$FM_SEND_DEFERRED_TARGET"
   echo "error: deferred send target changed from $FM_SEND_DEFERRED_TARGET to $T; nothing was typed" >&2
   exit 1
 fi
+if [ -n "${FM_SEND_DEFERRED_RECORD:-}" ] && [ "$TARGET_BACKEND" = remote ] &&
+  [ -n "${FM_PENDING_REPLY_EXISTING_CORR:-}" ]; then
+  fm_pending_reply_reconcile_delivery "$STATE" "$FM_PENDING_REPLY_EXISTING_CORR" || true
+  held_rec=$(fm_pending_reply_path "$STATE" "$FM_PENDING_REPLY_EXISTING_CORR")
+  if [ -n "$(fm_pending_reply_get "$held_rec" delivered_epoch)" ] ||
+    [ "$(fm_pending_reply_get "$held_rec" phase)" = resolved ]; then
+    exit 0
+  fi
+fi
 shift
 
 # Supervision lease guard: a steer is overlap territory between the two Pi
@@ -986,6 +995,8 @@ else
     # unconfirmed-delivery contract.
     REMOTE_META_LOCK=$(fm_meta_lock_path "$TARGET_META") || exit 1
     if ! fm_task_inbox_lock_acquire "$REMOTE_META_LOCK"; then
+      [ -z "${FM_SEND_DEFERRED_RECORD:-}" ] ||
+        fm_send_remote_defer "its parent task metadata is busy"
       if [ "$PENDING_REPLY_CREATED" = 1 ] && [ -n "$PENDING_REPLY_CORR" ]; then
         fm_pending_reply_discard_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
       fi
@@ -1054,9 +1065,10 @@ else
     if [ "$remote_rc" -eq 255 ] && fm_host_availability_noted_closed "$STATE" "$TARGET_REMOTE_ID"; then
       fm_send_remote_defer "$(fm_host_unavailable_phrase), and it cannot be reached"
     fi
-    if [ "$remote_rc" -ne 0 ] && [ "$remote_completion_unknown" -eq 1 ] &&
-      [ -n "${FM_SEND_DEFERRED_RECORD:-}" ]; then
-      fm_send_remote_defer "its host did not confirm the delivery"
+    if [ -n "${FM_SEND_DEFERRED_RECORD:-}" ] && [ "$remote_rc" -ne 0 ]; then
+      if [ "$remote_completion_unknown" -eq 1 ] || [ "$remote_rc" -eq 64 ] || [ "$remote_rc" -eq 70 ]; then
+        fm_send_remote_defer "its host did not confirm the delivery"
+      fi
     fi
     [ "$remote_rc" -ne 0 ] || fm_host_availability_note_clear "$STATE" "$TARGET_REMOTE_ID" || true
     if [ "$remote_rc" -ne 0 ] && [ "$remote_completion_unknown" -eq 1 ]; then

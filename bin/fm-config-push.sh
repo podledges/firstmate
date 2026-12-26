@@ -163,6 +163,9 @@ while IFS='|' read -r id home _window meta; do
           "$SCRIPT_DIR/fm-send.sh" "fm-$id" "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" >/dev/null 2>&1; then
           rm -f -- "$remote_marker"
           echo "  config-reread: sent"
+        elif [ "$?" -eq 4 ] && fm_host_availability_noted_closed "$STATE" "$id"; then
+          printf '  deferred: %s; retry retained\n' "$(fm_host_unavailable_phrase)"
+          deferred=1
         else
           echo "  config-reread: send failed; retry retained"
           errors=1
@@ -170,14 +173,18 @@ while IFS='|' read -r id home _window meta; do
       else
         rm -f -- "$remote_marker"
       fi
-    elif [ "$?" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
-      fm_host_availability_note "$STATE" "$id" "$remote_out" || true
-      printf '  deferred: %s; rerun once that host is lent, or its next launch pushes it\n' \
-        "$(fm_host_unavailable_phrase)"
-      deferred=1
     else
-      [ -z "$remote_out" ] || printf '%s\n' "$remote_out" | sed 's/^/  /'
-      errors=1
+      remote_rc=$?
+      if { [ "$remote_rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ] \
+          && { fm_host_availability_note "$STATE" "$id" "$remote_out" || true; }; } \
+        || { [ "$remote_rc" -eq 255 ] && fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$id"; }; then
+        printf '  deferred: %s; rerun once that host is lent, or its next launch pushes it\n' \
+          "$(fm_host_unavailable_phrase)"
+        deferred=1
+      else
+        [ -z "$remote_out" ] || printf '%s\n' "$remote_out" | sed 's/^/  /'
+        errors=1
+      fi
     fi
     fm_lock_release "$remote_lock" || true
     continue

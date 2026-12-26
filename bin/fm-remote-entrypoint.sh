@@ -239,7 +239,7 @@ if ! fm_remote_job_wait "$ACCOUNT_HOME" "$JOB_ID"; then
     if fm_remote_job_command_preemptible "$COMMAND" || entrypoint_job_never_started; then
       refuse_unavailable_host
     fi
-    die "this host stopped being available ($FM_HOST_AVAILABILITY_EFFECTIVE, $FM_HOST_AVAILABILITY_REASON) while $COMMAND was running; completion is unknown" 255
+    die "$FM_HOST_CUT_OFF_PHRASE ($FM_HOST_AVAILABILITY_EFFECTIVE, $FM_HOST_AVAILABILITY_REASON) while $COMMAND was running; completion is unknown" 255
   fi
   die "${FM_REMOTE_JOB_ERROR:-remote job did not complete}" 70
 fi

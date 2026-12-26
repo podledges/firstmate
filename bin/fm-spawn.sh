@@ -1024,8 +1024,12 @@ fi
 
 # A host its owner has not lent runs nothing, so the launch is not a failure: it
 # waits. Exit 75 is this script's existing "deferred" answer to its own caller.
-spawn_remote_deferred() { # <id> <host> <refusal-output>
-  fm_host_availability_note "$STATE" "$1" "$3" || true
+spawn_remote_deferred() { # <id> <host> <step-exit-status> <step-output>
+  case "$3" in
+    "$FM_HOST_UNAVAILABLE_EXIT") fm_host_availability_note "$STATE" "$1" "$4" || true ;;
+    255) fm_host_availability_ask_closed "$SCRIPT_DIR" "$STATE" "$1" || return 1 ;;
+    *) return 1 ;;
+  esac
   echo "deferred: remote secondmate $1 was not launched on $2: $(fm_host_unavailable_phrase); launch it again once that host is lent" >&2
 }
 
@@ -1153,10 +1157,7 @@ spawn_remote_secondmate() {
   if [ "$rc" -ne 0 ]; then
     fm_lock_release "$registry_lock" || true
     fm_lock_release "$SPAWN_TASK_LOCK" || true
-    if [ "$rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
-      spawn_remote_deferred "$id" "$host" "$FM_REMOTE_READINESS_OUT"
-      return 75
-    fi
+    ! spawn_remote_deferred "$id" "$host" "$rc" "$FM_REMOTE_READINESS_OUT" || return 75
     # Summary first, then the doctor's own text: a caller that reports only the
     # first line, such as the startup liveness sweep, must still say something
     # actionable.
@@ -1169,6 +1170,7 @@ spawn_remote_secondmate() {
     [ "$rc" -ne 255 ] || return 255
     return 1
   fi
+  fm_host_availability_note_clear "$STATE" "$id" || true
   # Pre-launch sync, the remote twin of the local-HEAD sync below: this home
   # follows THIS primary's default-branch commit, not the Firstmate copy on that
   # host, so the commit is resolved here and handed over for the host to import
@@ -1206,10 +1208,7 @@ spawn_remote_secondmate() {
     fm_lock_release "$remote_lock" || true
     fm_lock_release "$registry_lock" || true
     fm_lock_release "$SPAWN_TASK_LOCK" || true
-    if [ "$rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
-      spawn_remote_deferred "$id" "$host" "$inherit_err"
-      return 75
-    fi
+    ! spawn_remote_deferred "$id" "$host" "$rc" "$inherit_err" || return 75
     [ -z "$inherit_err" ] || printf '%s\n' "$inherit_err" >&2
     if [ "$rc" -eq 255 ]; then
       echo "error: remote secondmate $id inheritance completion is unknown; launch refused and route preserved for reconciliation" >&2
@@ -1241,10 +1240,7 @@ spawn_remote_secondmate() {
     fm_lock_release "$remote_lock" || true
     fm_lock_release "$registry_lock" || true
     fm_lock_release "$SPAWN_TASK_LOCK" || true
-    if [ "$rc" -eq "$FM_HOST_UNAVAILABLE_EXIT" ]; then
-      spawn_remote_deferred "$id" "$host" "$out"
-      return 75
-    fi
+    ! spawn_remote_deferred "$id" "$host" "$rc" "$out" || return 75
     [ -z "$out" ] || printf '%s\n' "$out" >&2
     if [ "$rc" -eq 255 ]; then
       echo "error: remote secondmate $id is unavailable or launch completion is unknown; preserved route $host:$home" >&2
