@@ -1074,7 +1074,7 @@ else
       (umask 077; printf 'exit %s on %s' "$remote_rc" "$TARGET_REMOTE_HOST" > "$FM_SEND_HOST_FAILURE_FILE") || true
     fi
     if [ -n "${FM_SEND_DEFERRED_RECORD:-}" ] && [ "$remote_rc" -ne 0 ]; then
-      if [ "$remote_completion_unknown" -eq 1 ] || [ "$remote_rc" -eq 64 ] || [ "$remote_rc" -eq 70 ]; then
+      if [ "$remote_completion_unknown" -eq 1 ] || [ "$remote_rc" -eq 64 ] || [ "$remote_rc" -eq 70 ] || [ "$remote_rc" -eq 125 ]; then
         fm_send_queue_write_field "$FM_SEND_DEFERRED_RECORD" host-failure \
           "exit $remote_rc on $TARGET_REMOTE_HOST" || true
         fm_send_remote_defer "its host did not confirm the delivery"

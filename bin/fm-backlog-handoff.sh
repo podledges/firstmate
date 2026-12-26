@@ -105,6 +105,8 @@ MAIN_BACKLOG="$DATA/backlog.md"
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
 # shellcheck source=bin/fm-host-availability-lib.sh
 . "$SCRIPT_DIR/fm-host-availability-lib.sh"
+# shellcheck source=bin/fm-send-queue-lib.sh
+. "$SCRIPT_DIR/fm-send-queue-lib.sh"
 
 RECEIVER_WAKE_MESSAGE='New routed work is in your backlog. Run bin/fm-session-start.sh now, then act on the routed task.'
 
@@ -763,6 +765,7 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
     return 1
   fi
   fm_host_availability_note_clear "$STATE" "$id" || true
+  fm_send_queue_recovered "$STATE" "$id" "$STATE/.backlog-handoff-$id." 'the held backlog handoff' || true
   marker="$STATE/.backlog-handoff-$id.wake-pending"
   if [ "$RECEIVER_WAKE_IGNORE_ID" = "$id" ]; then
     wake_state=dropped

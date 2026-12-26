@@ -39,7 +39,7 @@
 #
 # A caller that gets 69 defers: no repair, no relaunch, no alarm. The last
 # answer is remembered per secondmate in state/.host-availability-<id> as
-# "effective=<state> reason=<reason> observed=<epoch>", so held work is not
+# "effective=<state> reason=<reason>", so held work is not
 # retried against a host known to be closed and an asleep host can still be
 # explained. Any refusal may write it and any answer that proves the host open
 # clears it; the secondmate liveness probe asks on a fixed cadence, so a reopened
@@ -52,7 +52,6 @@ FM_HOST_CUT_OFF_PHRASE='this host stopped being available'
 FM_HOST_AVAILABILITY_LINE=
 FM_HOST_AVAILABILITY_EFFECTIVE=
 FM_HOST_AVAILABILITY_REASON=
-FM_HOST_AVAILABILITY_OBSERVED=0
 
 fm_host_availability_link() {
   printf '%s\n' "${FM_HOST_AVAILABILITY_LINK:-/etc/firstmate/host-availability}"
@@ -179,8 +178,8 @@ fm_host_availability_note() { # <state-dir> <id> <output>
   path=$(fm_host_availability_note_path "$1" "$2") || return 1
   [ ! -L "$path" ] || return 1
   tmp=$(umask 077; mktemp "$path.XXXXXX" 2>/dev/null) || return 1
-  if printf 'effective=%s reason=%s observed=%s\n' "$FM_HOST_AVAILABILITY_EFFECTIVE" \
-    "$FM_HOST_AVAILABILITY_REASON" "$(date +%s)" > "$tmp" && mv -f -- "$tmp" "$path"; then
+  if printf 'effective=%s reason=%s\n' "$FM_HOST_AVAILABILITY_EFFECTIVE" \
+    "$FM_HOST_AVAILABILITY_REASON" > "$tmp" && mv -f -- "$tmp" "$path"; then
     return 0
   fi
   rm -f -- "$tmp"
@@ -188,15 +187,13 @@ fm_host_availability_note() { # <state-dir> <id> <output>
 }
 
 # 0 when the last answer from this secondmate's host was a refusal. Loads its
-# state, reason, and observation time.
+# state and reason.
 fm_host_availability_noted_closed() { # <state-dir> <id>
   local path line=''
   path=$(fm_host_availability_note_path "$1" "$2") || return 1
   [ -f "$path" ] && [ ! -L "$path" ] || return 1
   IFS= read -r line < "$path" 2>/dev/null || true
-  fm_host_unavailable_parse "host-unavailable: ${line% observed=*}"
-  FM_HOST_AVAILABILITY_OBSERVED=${line##* observed=}
-  case "$FM_HOST_AVAILABILITY_OBSERVED" in ''|*[!0-9]*) FM_HOST_AVAILABILITY_OBSERVED=0 ;; esac
+  fm_host_unavailable_parse "host-unavailable: $line"
 }
 
 # Ask the host now, through the one command that answers in every state. Returns

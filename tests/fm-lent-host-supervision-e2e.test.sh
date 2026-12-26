@@ -99,6 +99,7 @@ cd / || exit 91
 [ "$mode" != asleep ] || exit 255
 [ "$mode" != "drop:$argv" ] || exit 255
 [ "$mode" != "busy:$argv" ] || exit 70
+[ "$mode" != "died:$argv" ] || exit 125
 if [ "$mode" = "cut:$argv" ]; then
   printf 'closed game\n' > "$FM_FAKE_WANT"
   while ! grep -q effective=closed "$FM_HOST_AVAILABILITY_LINK"; do sleep 0.05; done
@@ -384,6 +385,9 @@ rm -f "$PARENT/state/.host-availability-lab"
 printf 'busy:fm-remote-secondmate-control.sh send' > "$TMP_ROOT/mode"
 tick
 still_held "an unready remote worker"
+printf 'died:fm-remote-secondmate-control.sh send' > "$TMP_ROOT/mode"
+tick
+still_held "a remote worker that died during the job"
 printf normal > "$TMP_ROOT/mode"
 meta_lock=$(. "$ROOT/bin/fm-wake-lib.sh"; fm_meta_lock_path "$PARENT/state/lab.meta")
 rm -f "$TMP_ROOT/lock.release"
@@ -401,7 +405,7 @@ still_held "a busy parent record lock"
 tick
 [ "$(held)" = 0 ] || fail "the request did not deliver once the trouble cleared"
 [ "$(bodies | grep -c 'held through a slow restart')" = 1 ] || fail "the retried request was not recorded exactly once"
-pass "a held request survives lock contention and an unready worker"
+pass "a held request survives lock contention and an unready or dead worker"
 
 # Failing against an open host is reported once, after the bound.
 opened() { count '^blocked \[key=held-send-' "$PARENT/state/lab.status"; }
@@ -602,9 +606,22 @@ printf '## In flight\n\n## Queued\n- [ ] item-five - Fifth item (kind: ship)\n\n
 lent_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/handoff.out" 2>&1 || true
 assert_present "${TRACK}held" "a handoff for an unlaunched mate was not held"
 host open ok
-lent_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/handoff.out" 2>&1 || true
+rm -f "$PARENT/state/.host-availability-lab"
+opened_before=$(handoff_opened)
+closed_before=$(handoff_closed_again)
+reported_again() { [ "$(handoff_opened)" -gt "$opened_before" ]; }
+printf 'busy:fm-remote-file.sh put' > "$TMP_ROOT/mode"
+supervise 60 timed
+timed || fail "a failing handoff to an unlaunched mate was not timed"
+printf '%s' "$(($(date +%s) - 601))" > "${TRACK}failing-since"
+supervise 60 reported_again
+reported_again || fail "a failing handoff to an unlaunched mate raised no blocker"
+printf normal > "$TMP_ROOT/mode"
+supervise 90 outbox_gone
 assert_absent "$PARENT/data/handoff/lab.outbox.md" "the unlaunched mate's handoff was not delivered"
 assert_present "${TRACK}wake-pending" "a wake to an unlaunched mate did not stay pending"
+assert_absent "${TRACK}failing-since" "the failure timer outlived the host accepting the delivery"
+[ "$(handoff_closed_again)" = "$((closed_before + 1))" ] || fail "an accepted delivery left its blocker open"
 opened_before=$(handoff_opened)
 resumes=$(failed_resumes)
 supervise 60 more_failed_resumes
