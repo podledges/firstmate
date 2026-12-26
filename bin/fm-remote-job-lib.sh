@@ -81,11 +81,26 @@
 #
 # On macOS the worker is Firstmate's Aqua LaunchAgent
 # dev.firstmate.remote-job at ~/Library/LaunchAgents/dev.firstmate.remote-job.plist
-# with logs under ~/Library/Logs. Linux starts the same worker process without
-# an Aqua requirement. The launch-agent renderer and repair helpers here are
-# shared by the entrypoint and remote doctor so their ownership cannot drift.
+# with logs under ~/Library/Logs. The launch-agent renderer and repair helpers
+# here are shared by the entrypoint and remote doctor so their ownership cannot
+# drift.
 #
-# The Linux start path puts the worker tree in its own process group, so
+# On Linux the worker and the fm-remote Herdr server are two systemd services,
+# firstmate-remote-job.service and firstmate-herdr-fm-remote.service, so both
+# come back by themselves after the host restarts. fm_remote_service_select
+# picks who runs a unit:
+#   system    the host declares it as a system unit for this account. Firstmate
+#             never writes it, and restarts it with `sudo -n systemctl restart
+#             <unit>`, so the account needs that right without a password.
+#   user      any other host. Firstmate writes and enables the unit under
+#             ~/.config/systemd/user. The account must have lingering on, or the
+#             unit would stop at logout and not start at boot; without it the
+#             start is refused, never replaced by a detached process.
+#   detached  FM_REMOTE_JOB_STATE_ROOT names an isolated test queue, which no
+#             account service serves. Only then is the worker a plain detached
+#             process.
+#
+# The detached start path puts the worker tree in its own process group, so
 # stopping a worker signals its restart supervisor, its serving child, and any
 # job descendant together instead of leaving a supervisor to restart what was
 # just killed. fm_remote_job_stop_worker_tree owns that stop and refuses to
@@ -98,6 +113,12 @@
 # orphaned that way.
 
 FM_REMOTE_JOB_LABEL=dev.firstmate.remote-job
+FM_REMOTE_JOB_UNIT="firstmate-remote-job.service"
+# shellcheck disable=SC2034 # Consumed by the remote doctor.
+FM_REMOTE_HERDR_UNIT="firstmate-herdr-fm-remote.service"
+# Where a host keeps ps and sleep. NixOS has neither here; a test empties this
+# to reproduce that on any host.
+FM_REMOTE_JOB_SYSTEM_BIN_DIRS=${FM_REMOTE_JOB_SYSTEM_BIN_DIRS-/bin /usr/bin}
 FM_REMOTE_JOB_MAX_BYTES=${FM_REMOTE_JOB_MAX_BYTES:-1048576}
 FM_REMOTE_JOB_QUEUE_TIMEOUT=${FM_REMOTE_JOB_QUEUE_TIMEOUT:-360}
 FM_REMOTE_JOB_TIMEOUT=${FM_REMOTE_JOB_TIMEOUT:-360}
@@ -110,6 +131,8 @@ FM_REMOTE_JOB_SEQ_CLAIM_REAP_SECONDS=86400
 FM_REMOTE_JOB_SEQ_CLAIM_REAP_INTERVAL=3600
 # shellcheck disable=SC2034 # Shared protocol constant consumed by the worker and sourcing callers.
 FM_REMOTE_JOB_PREEMPTED_EXIT=76
+FM_REMOTE_JOB_PS=
+FM_REMOTE_JOB_SLEEP=
 FM_REMOTE_JOB_OPERATOR_PATH=
 FM_REMOTE_JOB_CHILD_PATH=
 FM_REMOTE_JOB_STATE=
@@ -322,6 +345,27 @@ fm_remote_job_operator_tool() { # <tool>; resolves only outside the checkout bin
   esac
 }
 
+# Set FM_REMOTE_JOB_PS and FM_REMOTE_JOB_SLEEP once: the host's own copies, else
+# the ones on the operator PATH. fm_remote_job_prepare_state does this up front,
+# so a polling loop never pays for the lookup.
+fm_remote_job_resolve_system_tools() { # [account-home]
+  local tool directory found
+  [ -z "$FM_REMOTE_JOB_PS" ] || [ -z "$FM_REMOTE_JOB_SLEEP" ] || return 0
+  for tool in ps sleep; do
+    found=
+    for directory in $FM_REMOTE_JOB_SYSTEM_BIN_DIRS; do
+      [ -x "$directory/$tool" ] || continue
+      found="$directory/$tool"
+      break
+    done
+    if [ -z "$found" ]; then
+      [ -n "$FM_REMOTE_JOB_OPERATOR_PATH" ] || fm_remote_job_compose_operator_path "${1:-${HOME:-}}" >/dev/null
+      found=$(fm_remote_job_operator_tool "$tool") || return 1
+    fi
+    case "$tool" in ps) FM_REMOTE_JOB_PS=$found ;; sleep) FM_REMOTE_JOB_SLEEP=$found ;; esac
+  done
+}
+
 fm_remote_job_manager_tool() { # <account-home> <tool>
   local account_home=$1 tool=$2 directory candidate
   for directory in \
@@ -409,6 +453,10 @@ fm_remote_job_safe_child_dir() { # <canonical-parent> <single child basename>
 
 fm_remote_job_prepare_state() { # <account-home>
   local account_home=$1 root parent base firstmate
+  fm_remote_job_resolve_system_tools "$account_home" || {
+    FM_REMOTE_JOB_ERROR="ps or sleep does not resolve on this host"
+    return 1
+  }
   fm_remote_job_validate_settings || {
     FM_REMOTE_JOB_ERROR="remote job bounds or timeout are invalid"
     return 1
@@ -969,27 +1017,27 @@ fm_remote_job_worker_identity_path() { printf '%s\n' "$FM_REMOTE_JOB_STATE/worke
 fm_remote_job_worker_lock_path() { printf '%s\n' "$FM_REMOTE_JOB_STATE/worker.lock"; }
 
 fm_remote_job_process_start() {
-  local pid=$1 ps_bin value
-  if [ -x /bin/ps ]; then ps_bin=/bin/ps; elif [ -x /usr/bin/ps ]; then ps_bin=/usr/bin/ps; else return 1; fi
-  value=$("$ps_bin" -p "$pid" -o lstart= 2>/dev/null) || return 1
+  local pid=$1 value
+  fm_remote_job_resolve_system_tools || return 1
+  value=$("$FM_REMOTE_JOB_PS" -p "$pid" -o lstart= 2>/dev/null) || return 1
   [ -n "$value" ] || return 1
   case "$value" in *$'\n'*|*$'\r'*) return 1 ;; esac
   printf '%s\n' "$value"
 }
 
 fm_remote_job_process_command() {
-  local pid=$1 ps_bin value
-  if [ -x /bin/ps ]; then ps_bin=/bin/ps; elif [ -x /usr/bin/ps ]; then ps_bin=/usr/bin/ps; else return 1; fi
-  value=$("$ps_bin" -p "$pid" -o command= 2>/dev/null) || return 1
+  local pid=$1 value
+  fm_remote_job_resolve_system_tools || return 1
+  value=$("$FM_REMOTE_JOB_PS" -p "$pid" -o command= 2>/dev/null) || return 1
   [ -n "$value" ] || return 1
   case "$value" in *$'\n'*|*$'\r'*) return 1 ;; esac
   printf '%s\n' "$value"
 }
 
 fm_remote_job_process_pgid() { # <pid>
-  local pid=$1 ps_bin value
-  if [ -x /bin/ps ]; then ps_bin=/bin/ps; elif [ -x /usr/bin/ps ]; then ps_bin=/usr/bin/ps; else return 1; fi
-  value=$("$ps_bin" -p "$pid" -o pgid= 2>/dev/null) || return 1
+  local pid=$1 value
+  fm_remote_job_resolve_system_tools || return 1
+  value=$("$FM_REMOTE_JOB_PS" -p "$pid" -o pgid= 2>/dev/null) || return 1
   value=$(printf '%s' "$value" | tr -d '[:space:]')
   case "$value" in ''|*[!0-9]*) return 1 ;; esac
   printf '%s\n' "$value"
@@ -1092,7 +1140,7 @@ fm_remote_job_lock_owner_matches_process() {
 }
 
 fm_remote_job_worker_owned_alive() {
-  local root=$1 account_home=$2 lock pid pid_file identity_file command ps_bin
+  local root=$1 account_home=$2 lock pid pid_file identity_file command
   [ "${FM_REMOTE_JOB_ACTIVE:-}" != 1 ] || return 0
   fm_remote_job_prepare_state "$account_home" || return 1
   lock=$(fm_remote_job_worker_lock_path)
@@ -1111,8 +1159,8 @@ fm_remote_job_worker_owned_alive() {
   [ ! -e "$lock/pid" ] && [ ! -L "$lock/pid" ] &&
     [ ! -e "$lock/start" ] && [ ! -L "$lock/start" ] &&
     [ ! -e "$lock/command" ] && [ ! -L "$lock/command" ] || return 1
-  if [ -x /bin/ps ]; then ps_bin=/bin/ps; elif [ -x /usr/bin/ps ]; then ps_bin=/usr/bin/ps; else return 1; fi
-  command=$("$ps_bin" -p "$pid" -o command= 2>/dev/null) || return 1
+  fm_remote_job_resolve_system_tools || return 1
+  command=$("$FM_REMOTE_JOB_PS" -p "$pid" -o command= 2>/dev/null) || return 1
   case "$command" in *"$root/bin/fm-remote-job-worker.sh"*) FM_REMOTE_JOB_OWNER_PID=$pid; return 0 ;; esac
   return 1
 }
@@ -1204,11 +1252,12 @@ fm_remote_job_write_launchagent() { # <remote-root> <account-home>
   }
 }
 
-# The LaunchAgent repair mutex is a symlink naming its holder's record
-# directory. Reclaiming a dead holder first renames that uniquely named
-# directory into a tomb naming the reclaimer, which elects exactly one
-# reclaimer per dead holder, and only then repoints the dangling link. A
-# reclaimer that died mid-way leaves its tomb for the next caller to re-elect.
+# The service repair mutex, for launchd and systemd alike, is a symlink naming
+# its holder's record directory. Reclaiming a dead holder first renames that
+# uniquely named directory into a tomb naming the reclaimer, which elects
+# exactly one reclaimer per dead holder, and only then repoints the dangling
+# link. A reclaimer that died mid-way leaves its tomb for the next caller to
+# re-elect.
 fm_remote_job_reload_lock_take() { # <lock-link> <from-dir> <tomb-dir> <own-name>
   local lock=$1 from=$2 tomb=$3 name=$4 link
   if [ "$from" != "$tomb" ]; then mv -- "$from" "$tomb" 2>/dev/null || return 1; fi
@@ -1397,6 +1446,247 @@ fm_remote_job_ensure_launchagent() { # <remote-root> <account-home> <uid>
   return "$status"
 }
 
+# --- systemd services (Linux) -----------------------------------------------
+
+fm_remote_service_ctl() { # <system|user> <systemctl arguments...>
+  local scope=$1 systemctl_bin
+  shift
+  systemctl_bin=$(fm_remote_job_operator_tool systemctl) || return 127
+  if [ "$scope" = user ]; then
+    XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" "$systemctl_bin" --user "$@"
+  else
+    "$systemctl_bin" "$@"
+  fi
+}
+
+# Read one unit into FM_REMOTE_SERVICE_*. Every field is empty when systemd does
+# not answer, and LOAD is not-found when it has no such unit.
+fm_remote_service_load() { # <system|user> <unit>
+  local key value
+  FM_REMOTE_SERVICE_LOAD='' FM_REMOTE_SERVICE_ACTIVE='' FM_REMOTE_SERVICE_RESULT=''
+  FM_REMOTE_SERVICE_PID='' FM_REMOTE_SERVICE_USER='' FM_REMOTE_SERVICE_ENABLED='' FM_REMOTE_SERVICE_RELOAD=''
+  while IFS='=' read -r key value; do
+    case "$key" in
+      LoadState) FM_REMOTE_SERVICE_LOAD=$value ;;
+      ActiveState) FM_REMOTE_SERVICE_ACTIVE=$value ;;
+      Result) FM_REMOTE_SERVICE_RESULT=$value ;;
+      MainPID) FM_REMOTE_SERVICE_PID=$value ;;
+      User) FM_REMOTE_SERVICE_USER=$value ;;
+      UnitFileState) FM_REMOTE_SERVICE_ENABLED=$value ;;
+      NeedDaemonReload) FM_REMOTE_SERVICE_RELOAD=$value ;;
+    esac
+  done < <(fm_remote_service_ctl "$1" show \
+    -p LoadState -p ActiveState -p Result -p MainPID -p User -p UnitFileState -p NeedDaemonReload "$2" 2>/dev/null)
+}
+
+# Set FM_REMOTE_SERVICE_SCOPE as the header describes, and load the unit there.
+# A system unit that runs as another account is not this account's service.
+fm_remote_service_select() { # <account-home> <unit>
+  local account_home=$1 unit=$2
+  FM_REMOTE_SERVICE_SCOPE=detached
+  [ -z "${FM_REMOTE_JOB_STATE_ROOT:-}" ] || return 0
+  fm_remote_job_compose_operator_path "$account_home" >/dev/null
+  FM_REMOTE_SERVICE_SCOPE=system
+  fm_remote_service_load system "$unit"
+  case "$FM_REMOTE_SERVICE_LOAD" in
+    ''|not-found) ;;
+    loaded) [ "${FM_REMOTE_SERVICE_USER:-root}" != "$(id -un)" ] || return 0 ;;
+    *) return 0 ;;
+  esac
+  FM_REMOTE_SERVICE_SCOPE=user
+  fm_remote_service_load user "$unit"
+}
+
+# Succeeds when this account cannot keep user units across a restart, leaving
+# the reason and the operator's step in FM_REMOTE_SERVICE_GAP{,_ACTION}.
+fm_remote_service_user_gap() {
+  local account loginctl_bin linger=
+  account=$(id -un)
+  FM_REMOTE_SERVICE_GAP=
+  FM_REMOTE_SERVICE_GAP_ACTION=
+  if ! fm_remote_job_operator_tool systemctl >/dev/null; then
+    FM_REMOTE_SERVICE_GAP="systemctl does not resolve, so nothing can restart Firstmate's services on this host"
+    FM_REMOTE_SERVICE_GAP_ACTION="use a Linux host that runs systemd"
+    return 0
+  fi
+  loginctl_bin=$(fm_remote_job_operator_tool loginctl) &&
+    linger=$("$loginctl_bin" show-user "$account" -p Linger --value 2>/dev/null) || linger=
+  if [ "$linger" != yes ]; then
+    FM_REMOTE_SERVICE_GAP="lingering is off for $account, so its services would stop at logout and not start at boot"
+    FM_REMOTE_SERVICE_GAP_ACTION="run 'sudo loginctl enable-linger $account' on that host, or declare $FM_REMOTE_JOB_UNIT and $FM_REMOTE_HERDR_UNIT there as system units that run as $account"
+    return 0
+  fi
+  if ! fm_remote_service_ctl user show-environment >/dev/null 2>&1; then
+    FM_REMOTE_SERVICE_GAP="the systemd user manager of $account does not answer"
+    # shellcheck disable=SC2034 # Consumed by the remote doctor.
+    FM_REMOTE_SERVICE_GAP_ACTION="run 'systemctl status user@$(id -u).service' on that host and repair what it reports"
+    return 0
+  fi
+  return 1
+}
+
+fm_remote_service_unit_path() { # <account-home> <unit>
+  printf '%s/.config/systemd/user/%s\n' "$1" "$2"
+}
+
+# Paths are embedded in double quotes, so refuse what systemd would expand.
+fm_remote_service_safe_path() { # <path>
+  case "$1" in *'"'*|*"'"*|*\\*|*%*|*\$*) return 1 ;; esac
+}
+
+fm_remote_service_render() { # <description> <ExecStart value> [<Service line>...]
+  local description=$1 exec_start=$2
+  shift 2
+  printf '[Unit]\nDescription=%s\n\n[Service]\nExecStart=%s\n' "$description" "$exec_start"
+  # One process running out of memory must not take the others with it.
+  printf 'Restart=on-failure\nRestartSec=10\nOOMPolicy=continue\n'
+  [ "$#" -eq 0 ] || printf '%s\n' "$@"
+  printf '\n[Install]\nWantedBy=default.target\n'
+}
+
+# PATH only has to reach the base tools; the worker composes each job's own.
+# mixed: only the supervisor is told to stop, so the worker ends its jobs itself
+# and leaves their records for the next worker.
+fm_remote_job_render_unit() { # <remote-root>
+  fm_remote_service_safe_path "$1" || return 1
+  fm_remote_service_render "Firstmate remote job worker" "\"$1/bin/fm-remote-job-worker.sh\"" \
+    "Environment=\"FM_ROOT_OVERRIDE=$1\"" \
+    'Environment="PATH=/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"' KillMode=mixed
+}
+
+# The unit file systemd has loaded is exactly <text> and starts at boot.
+fm_remote_service_contract_matches() { # <account-home> <unit> <text>
+  local path
+  path=$(fm_remote_service_unit_path "$1" "$2")
+  [ -f "$path" ] && [ ! -L "$path" ] && [ "$(cat "$path")" = "$3" ] &&
+    [ "$FM_REMOTE_SERVICE_ENABLED" = enabled ] && [ "$FM_REMOTE_SERVICE_RELOAD" != yes ]
+}
+
+fm_remote_service_install() { # <account-home> <unit> <text>
+  local path tmp out
+  path=$(fm_remote_service_unit_path "$1" "$2")
+  if [ -L "$path" ]; then
+    FM_REMOTE_JOB_ERROR="$path is a symlink Firstmate did not create; remove it, or declare $2 as a system unit"
+    return 1
+  fi
+  tmp="${path%/*}/.$2.tmp.${BASHPID:-$$}"
+  if ! mkdir -p "${path%/*}" 2>/dev/null || ! printf '%s\n' "$3" 2>/dev/null > "$tmp" || ! mv -f -- "$tmp" "$path"; then
+    rm -f -- "$tmp"
+    FM_REMOTE_JOB_ERROR="cannot write $path"
+    return 1
+  fi
+  if ! out=$(fm_remote_service_ctl user daemon-reload 2>&1) || ! out=$(fm_remote_service_ctl user enable "$2" 2>&1); then
+    FM_REMOTE_JOB_ERROR="systemctl --user could not enable $2: ${out:-no diagnostic}"
+    return 1
+  fi
+}
+
+# restart also starts a stopped unit, so it is the only verb needed. systemctl
+# succeeds for a unit whose start condition said no, so the state decides.
+fm_remote_service_restart() { # <system|user> <unit>
+  local scope=$1 unit=$2 out sudo_bin systemctl_bin rc=0
+  if [ "$scope" = user ] || [ "$(id -u)" = 0 ]; then
+    out=$(fm_remote_service_ctl "$scope" restart "$unit" 2>&1) || rc=$?
+  else
+    systemctl_bin=$(fm_remote_job_operator_tool systemctl) || return 1
+    sudo_bin=$(fm_remote_job_operator_tool sudo) || sudo_bin=sudo
+    # NixOS keeps the sudo that works apart from the copy in the system profile.
+    case "$sudo_bin" in /run/current-system/sw/bin/sudo) sudo_bin=/run/wrappers/bin/sudo ;; esac
+    out=$("$sudo_bin" -n "$systemctl_bin" restart "$unit" 2>&1) || rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
+    FM_REMOTE_JOB_ERROR="could not restart the $scope unit $unit: ${out:-no diagnostic}"
+    return 1
+  fi
+  fm_remote_service_load "$scope" "$unit"
+  case "$FM_REMOTE_SERVICE_ACTIVE" in inactive|failed) ;; *) return 0 ;; esac
+  FM_REMOTE_JOB_ERROR="the $scope unit $unit did not start: it is $FM_REMOTE_SERVICE_ACTIVE (result: ${FM_REMOTE_SERVICE_RESULT:-unknown})"
+  return 1
+}
+
+fm_remote_service_describe() { # <system|user> <unit>; its state, for a diagnostic
+  fm_remote_service_load "$1" "$2"
+  printf '%s unit %s is %s (result: %s)' "$1" "$2" \
+    "${FM_REMOTE_SERVICE_ACTIVE:-unknown}" "${FM_REMOTE_SERVICE_RESULT:-unknown}"
+}
+
+# The unit's main process is the restart supervisor; the lock owner is its child.
+fm_remote_job_service_tracks() { # <pid>
+  local parent
+  case "$FM_REMOTE_SERVICE_PID" in ''|0|*[!0-9]*) return 1 ;; esac
+  [ "$1" != "$FM_REMOTE_SERVICE_PID" ] || return 0
+  fm_remote_job_resolve_system_tools || return 1
+  parent=$("$FM_REMOTE_JOB_PS" -p "$1" -o ppid= 2>/dev/null | tr -d '[:space:]') || return 1
+  [ "$parent" = "$FM_REMOTE_SERVICE_PID" ]
+}
+
+# Runs under the repair mutex, so state is read again here: another caller may
+# have just replaced the worker. A worker the unit is still starting gets its
+# startup wait, and a live current owner is never restarted for a stale
+# heartbeat, as with the LaunchAgent.
+fm_remote_job_repair_service() { # <remote-root> <account-home>
+  local root=$1 account_home=$2 scope=$FM_REMOTE_SERVICE_SCOPE text identity
+  fm_remote_service_load "$scope" "$FM_REMOTE_JOB_UNIT"
+  if [ "$scope" = user ]; then
+    text=$(fm_remote_job_render_unit "$root") || {
+      FM_REMOTE_JOB_ERROR="the remote root cannot be embedded safely in a systemd unit: $root"
+      return 1
+    }
+    if ! fm_remote_service_contract_matches "$account_home" "$FM_REMOTE_JOB_UNIT" "$text"; then
+      fm_remote_service_install "$account_home" "$FM_REMOTE_JOB_UNIT" "$text" || return 1
+      FM_REMOTE_JOB_REPAIRED=1
+    fi
+  fi
+  if fm_remote_job_lock_owner_matches_process "$account_home"; then
+    if ! fm_remote_job_service_tracks "$FM_REMOTE_JOB_OWNER_PID"; then
+      # A worker from outside the unit holds the queue, and would make the
+      # unit's own worker exit.
+      fm_remote_job_stop_worker_tree "$FM_REMOTE_JOB_OWNER_PID" || {
+        FM_REMOTE_JOB_ERROR="a remote job worker outside $FM_REMOTE_JOB_UNIT did not stop safely"
+        return 1
+      }
+    elif [ "$FM_REMOTE_JOB_REPAIRED" -eq 0 ]; then
+      identity=$(fm_remote_job_worker_identity_path)
+      if { [ ! -e "$identity" ] && [ ! -L "$identity" ]; } ||
+        fm_remote_job_worker_identity_matches "$root" "$account_home"; then
+        fm_remote_job_wait_for_probe "$root" "$account_home" && return 0
+        fm_remote_job_stale_heartbeat_owner "$account_home" && return 1
+      fi
+    fi
+  elif [ "$FM_REMOTE_JOB_REPAIRED" -eq 0 ] && [ "$FM_REMOTE_SERVICE_ACTIVE" = active ]; then
+    fm_remote_job_wait_for_probe "$root" "$account_home" && return 0
+  fi
+  fm_remote_service_restart "$scope" "$FM_REMOTE_JOB_UNIT" || return 1
+  FM_REMOTE_JOB_REPAIRED=1
+  fm_remote_job_wait_for_probe "$root" "$account_home" && return 0
+  FM_REMOTE_JOB_ERROR="remote job worker did not report ready after startup: $(fm_remote_service_describe "$scope" "$FM_REMOTE_JOB_UNIT"); it must run $root/bin/fm-remote-job-worker.sh"
+  return 1
+}
+
+fm_remote_job_ensure_service() { # <remote-root> <account-home>
+  local root=$1 account_home=$2 lock status
+  fm_remote_service_select "$account_home" "$FM_REMOTE_JOB_UNIT"
+  if [ "$FM_REMOTE_SERVICE_SCOPE" = detached ]; then
+    fm_remote_job_ensure_detached_worker "$root" "$account_home"
+    return
+  fi
+  if [ "$FM_REMOTE_SERVICE_SCOPE" = user ] && fm_remote_service_user_gap; then
+    FM_REMOTE_JOB_ERROR="$FM_REMOTE_SERVICE_GAP; $FM_REMOTE_SERVICE_GAP_ACTION"
+    return 1
+  fi
+  fm_remote_job_prepare_state "$account_home" || return 1
+  lock="$FM_REMOTE_JOB_STATE/service.repair"
+  fm_remote_job_reload_lock_acquire "$lock" || {
+    FM_REMOTE_JOB_ERROR="timed out waiting for the remote job service repair lock"
+    return 1
+  }
+  fm_remote_job_repair_service "$root" "$account_home"
+  status=$?
+  fm_remote_job_reload_lock_release "$lock" || true
+  return "$status"
+}
+
+# Only for an isolated queue; see "detached" in the header.
 fm_remote_job_start_linux_worker() { # <remote-root> <account-home>
   local root=$1 account_home=$2 worker pid
   worker="$root/bin/fm-remote-job-worker.sh"
@@ -1434,8 +1724,26 @@ fm_remote_job_start_linux_worker() { # <remote-root> <account-home>
   FM_REMOTE_JOB_REPAIRED=1
 }
 
-fm_remote_job_ensure_worker() { # <remote-root> <account-home>
-  local root=$1 account_home=$2 platform uid
+fm_remote_job_ensure_detached_worker() { # <remote-root> <account-home>
+  local root=$1 account_home=$2
+  fm_remote_job_start_linux_worker "$root" "$account_home" || return 1
+  fm_remote_job_wait_for_probe "$root" "$account_home" && return 0
+  # A replaced Linux supervisor can lose its first ownership race while the
+  # prior supervisor finishes releasing the shared worker lock. Retry the
+  # idempotent start once before reporting a startup failure.
+  fm_remote_job_start_linux_worker "$root" "$account_home" || return 1
+  FM_REMOTE_JOB_REPAIRED=1
+  fm_remote_job_wait_for_probe "$root" "$account_home" && return 0
+  # shellcheck disable=SC2034 # Sourceable API consumed by the entrypoint and remote doctor.
+  FM_REMOTE_JOB_ERROR="remote job worker did not report ready after startup"
+  return 1
+}
+
+# shellcheck disable=SC2034 # FM_REMOTE_JOB_ERROR is consumed by the entrypoint and remote doctor.
+# With "service", a healthy Linux worker that runs outside its service is moved
+# into it. An ordinary command only needs a healthy worker, so it omits that.
+fm_remote_job_ensure_worker() { # <remote-root> <account-home> [service]
+  local root=$1 account_home=$2 want=${3:-} platform uid
   FM_REMOTE_JOB_ERROR=
   FM_REMOTE_JOB_REPAIRED=0
   root=$(fm_remote_job_canonical_existing_dir "$root") || {
@@ -1462,15 +1770,7 @@ fm_remote_job_ensure_worker() { # <remote-root> <account-home>
     fm_remote_job_ensure_launchagent "$root" "$account_home" "$uid"
     return
   fi
-  fm_remote_job_start_linux_worker "$root" "$account_home" || return 1
-  fm_remote_job_wait_for_probe "$root" "$account_home" && return 0
-  # A replaced Linux supervisor can lose its first ownership race while the
-  # prior supervisor finishes releasing the shared worker lock. Retry the
-  # idempotent start once before reporting a startup failure.
-  fm_remote_job_start_linux_worker "$root" "$account_home" || return 1
-  FM_REMOTE_JOB_REPAIRED=1
-  fm_remote_job_wait_for_probe "$root" "$account_home" && return 0
-  # shellcheck disable=SC2034 # Sourceable API consumed by the entrypoint and remote doctor.
-  FM_REMOTE_JOB_ERROR="remote job worker did not report ready after startup"
-  return 1
+  [ "$want" = service ] || ! fm_remote_job_worker_owned_alive "$root" "$account_home" ||
+    ! fm_remote_job_worker_identity_matches "$root" "$account_home" || return 0
+  fm_remote_job_ensure_service "$root" "$account_home"
 }

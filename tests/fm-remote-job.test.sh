@@ -16,6 +16,9 @@ STATE_ROOT="$TMP_ROOT/remote-jobs"
 RUNTIME_BIN="$TMP_ROOT/runtime-bin"
 FAKE_PERL_LOG="$TMP_ROOT/perl.log"
 REAL_GIT=$(command -v git)
+# Not every host has /bin/sleep; NixOS does not.
+FM_TEST_REAL_SLEEP=$(command -v sleep)
+export FM_TEST_REAL_SLEEP
 OTHER_PID=
 RECOVERY_WORKER_PID=
 REPEAT_WORKER_PID=
@@ -119,7 +122,7 @@ poll_cadence_case() (
   cat > "$poll_dir/bin/sleep" <<'SH'
 #!/bin/bash
 printf '%s\n' "$1" >> "$FM_POLL_SLEEP_LOG"
-exec /bin/sleep "$@"
+exec "$FM_TEST_REAL_SLEEP" "$@"
 SH
   chmod +x "$poll_dir/bin/sleep"
   trap '[ -z "$pid" ] || { kill -TERM "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }' EXIT
@@ -142,7 +145,7 @@ SH
   # Publish a real bounded result after the caller has entered its wait, without
   # a lane's own samples contaminating this consumer-only executable log.
   (
-    /bin/sleep 0.8
+    "$FM_TEST_REAL_SLEEP" 0.8
     : > "$FM_REMOTE_JOB_JOBS/$FM_REMOTE_JOB_ID/stdout"
     : > "$FM_REMOTE_JOB_JOBS/$FM_REMOTE_JOB_ID/stderr"
     printf '0\n' > "$FM_REMOTE_JOB_JOBS/$FM_REMOTE_JOB_ID/exit"
@@ -175,7 +178,7 @@ SH
   pid=$!
   for ((i = 0; i < 200; i++)); do
     grep -qx 1 "$FM_POLL_SLEEP_LOG" && break
-    /bin/sleep 0.05
+    "$FM_TEST_REAL_SLEEP" 0.05
   done
   grep -qx 1 "$FM_POLL_SLEEP_LOG" || fail "$label dispatcher never reached its one-second quiet wait"
   [ "$(grep -cx "$dispatch" "$FM_POLL_SLEEP_LOG")" -eq 4 ] || fail "$label dispatcher did not limit its fast burst to four $dispatch-second waits"
@@ -283,7 +286,7 @@ MISE_EXPECTED=$(printf '%s\n' "$MISE_INSTALLS"/*/*/bin)
 rm -rf -- "$ACCOUNT_HOME/.local/share/mise"
 pass "operator PATH orders discovered tool installs deterministically"
 
-HOME="$ACCOUNT_HOME" PATH="$RUNTIME_BIN:/usr/bin:/bin:/usr/sbin:/sbin" FM_FAKE_PERL_LOG="$FAKE_PERL_LOG" \
+HOME="$ACCOUNT_HOME" PATH="$RUNTIME_BIN:$FM_TEST_SYSTEM_PATH" FM_FAKE_PERL_LOG="$FAKE_PERL_LOG" \
   FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_STATE_ROOT="$STATE_ROOT" \
   FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux FM_REMOTE_JOB_TIMEOUT=5 \
   "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" > "$TMP_ROOT/worker.out" 2> "$TMP_ROOT/worker.err" &
@@ -1149,7 +1152,7 @@ QUIET_EXEC_LOG="$TMP_ROOT/quiet-execs"
 QUIET_TOUCHED="$TMP_ROOT/quiet-touched"
 mkdir -p "$QUIET_HOME" "$QUIET_SHIM"
 for QUIET_TOOL in sleep chmod mktemp mv rm date stat uname dirname basename wc tr tail head ps sort cat mkdir rmdir; do
-  QUIET_REAL=$(PATH=/usr/bin:/bin command -v "$QUIET_TOOL") || continue
+  QUIET_REAL=$(PATH="$FM_TEST_SYSTEM_PATH" command -v "$QUIET_TOOL") || continue
   cat > "$QUIET_SHIM/$QUIET_TOOL" <<SH
 #!/bin/sh
 printf '%s\n' $QUIET_TOOL >> "\$FM_TEST_EXEC_LOG"
@@ -1157,7 +1160,7 @@ exec $QUIET_REAL "\$@"
 SH
   chmod +x "$QUIET_SHIM/$QUIET_TOOL"
 done
-HOME="$QUIET_HOME" PATH="$QUIET_SHIM:/usr/bin:/bin:/usr/sbin:/sbin" FM_TEST_EXEC_LOG="$QUIET_EXEC_LOG" \
+HOME="$QUIET_HOME" PATH="$QUIET_SHIM:$FM_TEST_SYSTEM_PATH" FM_TEST_EXEC_LOG="$QUIET_EXEC_LOG" \
   FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_STATE_ROOT="$QUIET_STATE" \
   FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux FM_REMOTE_JOB_STAGE_REAP_SECONDS=2 \
   "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" --serve > "$TMP_ROOT/quiet-worker.out" 2> "$TMP_ROOT/quiet-worker.err" &
@@ -1389,7 +1392,7 @@ SCAN_OTHER_ID=$(scan_stage "$SCAN_HOME_B" fm-delay-job.sh 1 "$TMP_ROOT/other-ran
 : > "$SCAN_CHILD_LOG"
 # Direct exec, not "$BASH": the production shebang is /bin/bash, so this lane
 # runs on the stock macOS bash the same way the deployed worker does.
-HOME="$SCAN_ACCOUNT" PATH="$QUIET_SHIM:/usr/bin:/bin:/usr/sbin:/sbin" \
+HOME="$SCAN_ACCOUNT" PATH="$QUIET_SHIM:$FM_TEST_SYSTEM_PATH" \
   FM_TEST_EXEC_LOG="$SCAN_EXEC_LOG" FM_ROOT_OVERRIDE="$REMOTE_ROOT" \
   FM_REMOTE_JOB_STATE_ROOT="$SCAN_STATE" FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux \
   "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" --lane "$SCAN_POLL_ID" \
@@ -1446,7 +1449,7 @@ SCAN_BOUND_SIBLING_ID=$(scan_stage "$REMOTE_HOME" \
   || fail "the byte-bound scan fixture did not stage"
 perl -e 'print "fm-remote-delta-read.sh\0", "\xc3\xa9" x 2100, "\0"' \
   > "$SCAN_STATE/jobs/$SCAN_BOUND_SIBLING_ID/argv"
-HOME="$SCAN_ACCOUNT" PATH="$QUIET_SHIM:/usr/bin:/bin:/usr/sbin:/sbin" \
+HOME="$SCAN_ACCOUNT" PATH="$QUIET_SHIM:$FM_TEST_SYSTEM_PATH" \
   FM_TEST_EXEC_LOG="$SCAN_EXEC_LOG" FM_ROOT_OVERRIDE="$REMOTE_ROOT" \
   FM_REMOTE_JOB_STATE_ROOT="$SCAN_STATE" FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux \
   FM_REMOTE_JOB_MAX_BYTES=4096 LC_ALL="$UTF8_LOCALE" \

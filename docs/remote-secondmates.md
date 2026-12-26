@@ -82,7 +82,8 @@ Each such command takes these steps:
 On macOS the worker is `dev.firstmate.remote-job`, an Aqua-scoped LaunchAgent at `~/Library/LaunchAgents/dev.firstmate.remote-job.plist` with logs under `~/Library/Logs/`.
 After that bootstrap, every other non-doctor `fm-on.sh` target runs through that worker in the remote account's GUI session.
 It never runs in the SSH process or a Herdr pane.
-Linux uses the same queue and worker protocol without the Aqua-session requirement.
+Linux uses the same queue and worker protocol without the Aqua-session requirement, and runs the worker as the systemd service `firstmate-remote-job.service`.
+[Linux services](#linux-services) covers who owns that service.
 The [`fm-remote-job-worker.sh` header](../bin/fm-remote-job-worker.sh) owns dispatch cadence and the quiet-scan latency for work arriving after its post-activity burst.
 Active-command and result waits use a separate sampling interval; the [`fm-remote-job-lib.sh` header](../bin/fm-remote-job-lib.sh) owns its defaults, overrides, and completion, cancellation, and timeout latency contract.
 
@@ -288,18 +289,49 @@ It acts on whichever server owns the `fm-remote` socket:
 `KeepAlive={SuccessfulExit=false}` lets that exit 0 rest instead of respawning against a held socket.
 The guard's header owns the decision table, and [`bin/fm-remote-herdr-owner-lib.sh`](../bin/fm-remote-herdr-owner-lib.sh) owns the birth markers it reads.
 
+### Linux services
+
+On Linux the worker and the `fm-remote` Herdr server are two systemd services, so both come back by themselves after the host or its WSL restarts:
+
+- `firstmate-remote-job.service`.
+- `firstmate-herdr-fm-remote.service`.
+
+Who owns them depends on the host:
+
+| Host | What Firstmate does |
+| --- | --- |
+| Declares them as system units that run as the remote account | Restarts them with `sudo -n systemctl restart <unit>`, and never writes them. |
+| Any other Linux host | Writes and enables them as user units under `~/.config/systemd/user/`. |
+
+A host that declares the units must start them at boot and let the account run that one `sudo` command for each unit without a password.
+The worker unit must run `bin/fm-remote-job-worker.sh` from the route's `root:`.
+
+User units need lingering, because without it they stop at logout and do not start at boot.
+Firstmate does not turn it on; run this once on the host:
+
+```sh
+sudo loginctl enable-linger <account>
+```
+
+Without lingering, the doctor reports a `human:` gap and remote commands are refused.
+Firstmate never falls back to a process that a restart would lose.
+
+A worker or server that runs outside its service is a `fixable:` gap.
+`--fix` moves it into the service, which closes the panes of a server it has to stop, so the parent firstmate relaunches its mates.
+The [`fm-remote-job-lib.sh` header](../bin/fm-remote-job-lib.sh) owns the selection rule.
+
 ### Other repairs and limits
 
 `--fix` also takes these actions:
 
-- It starts the same workers directly on Linux.
+- On Linux, it starts the worker and the `fm-remote` Herdr server as [systemd services](#linux-services).
 - It recreates the `~/.local/bin/fm-remote-entrypoint.sh` symlink when it is absent.
 - It creates only Firstmate-owned required-tool wrappers that it can prove resolve to a version-manager target.
   It stops after one harness satisfies the at-least-one requirement, which is the harness line of the [required remote tools](#required-remote-tools).
 
 Its limits:
 
-- It never installs packages or overwrites a non-Firstmate file at a reserved wrapper path.
+- It never turns on lingering, installs packages, or overwrites a non-Firstmate file at a reserved wrapper path.
 - The dedicated Herdr launch agent owns only the remote-secondmate `fm-remote` server.
   It does not inspect, rewrite, start, stop, or require the user's interactive `default` session or its `dev.firstmate.herdr` launch agent.
 - It re-derives every check from the host afterwards, so what it prints is the state after the repair rather than the intent of one.
@@ -310,6 +342,7 @@ These steps are never automated and are always reported rather than silently att
 
 - The first console login on that Mac, and automatic login in System Settings > Users & Groups when the machine runs headless and must come back on its own after a reboot.
 - FileVault, which holds a reboot at pre-boot authentication before any login session exists.
+- Turning on lingering on a Linux host that does not declare the two services.
 - Installing any missing required tool that no safe wrapper can resolve.
 - Each worker runtime's own `/login`, and any keychain password prompt that login needs.
 
@@ -746,6 +779,7 @@ The portable tests use these pieces:
 - A controlled account fixture for the readiness gate.
 
 [`fm-remote-job-launchagent.test.sh`](../tests/fm-remote-job-launchagent.test.sh) exercises the real worker with stubbed asynchronous `launchctl`, covering slow claim sweeps, missing readiness recovery during a sweep, stale readiness without reload, concurrent repair, untracked owners, interrupted repairs, and asynchronous service removal before bootstrap.
+[`fm-remote-job-service.test.sh`](../tests/fm-remote-job-service.test.sh) exercises the real doctor and worker against a stand-in systemd, covering declared system units, user units, missing lingering, refused and skipped starts, processes outside their service, and a host without `/bin/ps`.
 The lifecycle test covers seeding a registered project that this machine has never cloned.
 It asserts that the local project tree is unchanged afterwards.
 It carries Bitbucket, self-hosted, and scp-like origins through to the remote clone.
@@ -761,6 +795,7 @@ bin/fm-test-run.sh tests/fm-remote-job.test.sh
 bin/fm-test-run.sh tests/fm-remote-job-claim-reap.test.sh
 bin/fm-test-run.sh tests/fm-remote-job-claim-retention.test.sh
 bin/fm-test-run.sh tests/fm-remote-job-launchagent.test.sh
+bin/fm-test-run.sh tests/fm-remote-job-service.test.sh
 bin/fm-test-run.sh tests/fm-remote-transport-lanes.test.sh
 bin/fm-test-run.sh tests/fm-remote-doctor.test.sh
 bin/fm-test-run.sh tests/fm-remote-herdr-guard.test.sh

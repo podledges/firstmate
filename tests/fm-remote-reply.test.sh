@@ -103,11 +103,13 @@ stop_reply_listener() {
 # Block until this generation's capture has been applied. A live listener keeps
 # its claim across polls, so start is only launched when nothing owns the source.
 await_reply_result() { # <result-path>
-  local result=$1 handled=${1%.result}.handled _
-  if [ "$(reply_owner)" != live ]; then
-    remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" >/dev/null 2>&1 &
-  fi
-  for _ in $(seq 1 800); do
+  local result=$1 handled=${1%.result}.handled i
+  for i in $(seq 0 799); do
+    # A listener can end its wait window right after it was seen live, so look
+    # again every few seconds, as the watcher does.
+    if [ $((i % 60)) -eq 0 ] && [ "$(reply_owner)" != live ]; then
+      remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" >/dev/null 2>&1 &
+    fi
     [ -s "$result" ] && [ -f "$handled" ] && return 0
     sleep 0.05
   done
@@ -125,6 +127,8 @@ sha256_file() {
 # Drive the real delta-reader executable across its unchanged-file wait.
 # The recording sleep appends a complete line after the initial empty snapshot,
 # so the next snapshot must deliver it without consuming or modifying the log.
+FM_TEST_REAL_SLEEP=$(command -v sleep)
+export FM_TEST_REAL_SLEEP
 delta_cadence_case() {
   local label=$1 override=$2 expected=$3 dir log empty_hash
   dir="$TMP_ROOT/delta-$label"
@@ -136,7 +140,7 @@ delta_cadence_case() {
 #!/bin/bash
 printf '%s\n' "$1" >> "$FM_DELTA_SLEEP_LOG"
 printf 'cadence-delivered\n' >> "$FM_DELTA_APPEND_LOG"
-exec /bin/sleep "$@"
+exec "$FM_TEST_REAL_SLEEP" "$@"
 SH
   chmod +x "$dir/bin/sleep"
   FM_HOME="$dir/home" PATH="$dir/bin:$PATH" FM_REMOTE_DELTA_POLL_SECONDS="$override" \
