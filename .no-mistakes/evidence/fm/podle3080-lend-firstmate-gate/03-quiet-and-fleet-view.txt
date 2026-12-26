@@ -1,0 +1,48 @@
+### S3 the owner games while the mate's agent has died: session start and ordinary supervision stay quiet
+
+$ bin/fm-bootstrap.sh  (lines naming secondmate)
+BOOTSTRAP_INFO: secondmate lab: waiting for lent-pc: the owner is gaming
+after 8s supervision: wake queue=0 lines; watcher output: 0 lines; new herdr tabs: 0; doctor runs: 0; relaunch ledger: none
+[2026-12-26T15:19:26+0000] secondmate lab liveness: waiting for lent-pc: the owner is gaming
+[2026-12-26T15:19:28+0000] secondmate lab liveness: waiting for lent-pc: the owner is gaming
+### S4 what the user sees
+
+$ timeout 60 bin/fm-crew-state.sh lab
+state: paused · source: remote-endpoint · waiting for lent-pc: the owner is gaming
+[exit 0]
+
+$ bin/fm-fleet-view.sh
+# Fleet View
+Schema: fm-fleet-snapshot.v1
+Home: /tmp/fmlent.96lvTM/phome
+## Under Way
+| ID | Current | Kind | Repo/Project | Backend | Endpoint | Artifact | Path | Watch / return channel |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| lab | unknown / none | secondmate | /tmp/fmlent.96lvTM/remote-root | herdr | waiting: the owner is gaming | - | /tmp/fmlent.96lvTM/remote-home (absent) | bin/fm-send.sh fm-lab '<request>' - read status/doc return channel; do not routinely fm-peek a secondmate for answers |
+## Queued
+| ID | Title | Repo | Kind | Blocked By | Artifact |
+| --- | --- | --- | --- | --- | --- |
+| item-one | First item | - | ship | - | - |
+| item-two | Second item | - | ship | - | - |
+## Done
+No done backlog records found.
+## Secondmates
+For kind=secondmate, bearings selects validated structured state from that registered home; parent events and bounded terminal evidence are fallback-only supplements and never current-state authority.
+
+$ timeout 60 bin/fm-crew-state.sh lab
+state: paused · source: remote-endpoint · waiting for lent-pc: the owner has the PC
+[exit 0]
+
+$ bin/fm-fleet-view.sh
+| lab | unknown / none | secondmate | /tmp/fmlent.96lvTM/remote-root | herdr | waiting: the owner has the PC | - | /tmp/fmlent.96lvTM/remote-home (absent) | bin/fm-send.sh fm-lab '<request>' - read status/doc return channel; do not routinely fm-peek a secondmate for answers |
+### asleep after refusing (sshd unreachable)
+
+$ timeout 60 bin/fm-crew-state.sh lab
+state: paused · source: remote-endpoint · waiting for lent-pc: the owner has the PC
+[exit 0]
+after 8s with the PC unreachable: wake queue=0 lines; watcher output: 1 lines; new herdr tabs: 0
+
+### relaunch ledger after the host was lent again (the dead agent was relaunched only then):
+1798298427	attempt
+1798298482	relaunched
+note: the one watcher output line during the unreachable window is 'check: rearm-resurface' (re-arm notice after this driver restarted the watcher), not a host alarm.

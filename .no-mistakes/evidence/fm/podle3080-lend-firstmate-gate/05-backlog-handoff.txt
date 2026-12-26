@@ -1,0 +1,28 @@
+### S6 backlog handoff
+-- host known closed: nothing leaves the primary backlog
+
+$ timeout 90 bin/fm-backlog-handoff.sh lab item-one
+deferred: nothing was handed to remote secondmate lab: the owner has the PC; still queued here: item-one
+[exit 75]
+primary queued:
+- [ ] item-one - First item (kind: ship)
+- [ ] item-two - Second item (kind: ship)
+outbox: none
+-- primary has not yet heard the host closed: the refusal arrives after staging
+
+$ timeout 90 bin/fm-backlog-handoff.sh lab item-two
+host-unavailable: effective=closed reason=mode-mine
+deferred: handoff to lab waits in its outbox: the owner has the PC; it is delivered once that host is lent again, or, for a mate not launched yet, at its launch or the next session start
+[exit 75]
+primary queued:
+- [ ] item-one - First item (kind: ship)
+outbox:
+- [ ] item-two - Second item (kind: ship)
+held marker: item-two
+after 6s closed: outbox still there: yes; remote backlog item-two copies: 0
+-- lent again
+outbox: none; held marker: none
+remote backlog item-two copies: 1
+remote queued:
+- [ ] item-two - Second item (kind: ship)
+remote inbox wake records naming the backlog: 1

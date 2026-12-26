@@ -1,0 +1,33 @@
+### Real sshd on 127.0.0.1 as lent host 'lent-pc'; real entrypoint + job worker; herdr on the host is the repo's stand-in; doctor is a recorder
+### provisioning (host lent)
+
+$ timeout 120 bin/fm-remote-home-seed.sh lab lent-pc /tmp/fmlent.96lvTM/remote-root /tmp/fmlent.96lvTM/remote-home --no-projects
+provisioned: /tmp/fmlent.96lvTM/remote-home projects=0
+home=lent-pc:/tmp/fmlent.96lvTM/remote-home
+[exit 0]
+### S1 launch on a host the owner has (mine)
+
+$ timeout 120 bin/fm-spawn.sh lab --secondmate
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fmlent.96lvTM/phome
+deferred: remote secondmate lab was not launched on lent-pc: the owner has the PC; launch it again once that host is lent
+[exit 75]
+doctor runs on host: 0; herdr tab creates: 0; primary task record: none
+
+$ timeout 120 bin/fm-spawn.sh lab --secondmate
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fmlent.96lvTM/phome
+deferred: remote secondmate lab was not launched on lent-pc: the owner is gaming; launch it again once that host is lent
+[exit 75]
+### same launch once lent
+
+$ timeout 200 bin/fm-spawn.sh lab --secondmate
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fmlent.96lvTM/phome
+spawned lab harness=codex kind=secondmate mode=secondmate yolo=off window=remote:lab worktree=/tmp/fmlent.96lvTM/remote-home remote=lent-pc backend=herdr
+[exit 0]
+doctor runs on host: 1; herdr tab creates: 1; task record: /tmp/fmlent.96lvTM/phome/state/lab.meta
+
+### S1b manual relaunch of an already-launched mate while the owner has the PC
+
+$ timeout 40 bin/fm-remote-secondmate-relaunch.sh lab codex default default
+deferred: lab was not relaunched on lent-pc: the owner has the PC
+[exit 75]
+new herdr tabs: 0

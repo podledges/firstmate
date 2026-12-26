@@ -1,0 +1,22 @@
+FM_TEST_BEGIN 2026-12-26T15:17:55Z tests/fm-lent-host-supervision-e2e.test.sh family=secondmate expected_gate_skip=none
+ok - a launch on a closed host defers and touches nothing; the same launch works once open
+ok - a host that closes under a launch defers it; a lost link to an open host does not
+ok - a frozen or sleeping host raises nothing, repairs nothing, and relaunches nothing
+ok - the fleet view and crew state say who has the PC
+ok - requests held while closed deliver in order, exactly once, on reopening
+ok - a request that landed before its attempt was cut off is not recorded twice
+ok - a held request already delivered and answered is retired, not quarantined
+ok - a held follow-up quoting a delivered correlation is delivered on reopening
+ok - two held answers to one decision both arrive
+ok - a held request survives lock contention and an unready or dead worker
+ok - a request failing against an open host raises one blocker that delivery resolves
+ok - a relaunch or reread cut off by the host closing is deferred
+ok - a host that just answered is not deferred by an older refusal
+ok - a refused reply read relistens without claiming the channel is caught up
+ok - a handoff to a closed host stays queued, and a staged one finishes on reopening
+ok - a handoff failing against an open host raises one blocker that delivery resolves
+ok - only a failure on the mate's own host counts against a held handoff
+FM_TEST_END 2026-12-26T15:26:47Z tests/fm-lent-host-supervision-e2e.test.sh exit=0 duration_ms=531368 gate_skip=false
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=531445
+FM_TEST_SUMMARY_FAMILY family=secondmate count=1 duration_ms=531368 failed=0
+FM_TEST_SLOWEST rank=1 script=tests/fm-lent-host-supervision-e2e.test.sh duration_ms=531368

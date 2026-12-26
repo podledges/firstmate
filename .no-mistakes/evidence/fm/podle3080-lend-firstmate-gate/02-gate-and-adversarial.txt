@@ -1,0 +1,150 @@
+### S2 what the route can do while the owner has the PC (real sshd -> real entrypoint)
+
+$ timeout 60 bin/fm-on.sh lab fm-remote-doctor.sh
+host-unavailable: effective=closed reason=mode-mine
+[exit 69]
+
+$ timeout 60 bin/fm-on.sh lab fm-remote-doctor.sh --fix
+host-unavailable: effective=closed reason=mode-mine
+[exit 69]
+
+$ timeout 60 bin/fm-on.sh lab fm-remote-secondmate-control.sh state lab
+host-unavailable: effective=closed reason=mode-mine
+[exit 69]
+
+$ timeout 60 bin/fm-on.sh lab fm-update.sh
+host-unavailable: effective=closed reason=mode-mine
+[exit 69]
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh status
+v=1 mode=mine effective=closed reason=mode-mine power=away since=1 updated=1798298653
+[exit 0]
+### adversarial: try to open the host through the route
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh open
+host-unavailable: effective=closed reason=mode-mine
+[exit 69]
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh lend
+host-unavailable: effective=closed reason=mode-mine
+[exit 69]
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh status --open
+host-unavailable: effective=closed reason=mode-mine
+[exit 69]
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh yield lend
+host-unavailable: effective=closed reason=mode-mine
+[exit 69]
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh yield
+yield hook ran with 0 arguments
+[exit 0]
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh status
+v=1 mode=mine effective=closed reason=mode-mine power=away since=1 updated=1798298655
+[exit 0]
+doctor runs while closed: 0; yield hook calls (argument count): yield hook ran with 0 arguments
+### adversarial: extra arguments while lent are still refused by the command itself
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh yield --mode=lend
+Read whether this host is lent to Firstmate, or ask it to stop lent work.
+
+Usage:
+  bin/fm-on.sh <secondmate-id|ssh-alias> fm-host-availability.sh status
+  bin/fm-on.sh <secondmate-id|ssh-alias> fm-host-availability.sh yield
+[exit 64]
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh open
+Read whether this host is lent to Firstmate, or ask it to stop lent work.
+
+Usage:
+  bin/fm-on.sh <secondmate-id|ssh-alias> fm-host-availability.sh status
+  bin/fm-on.sh <secondmate-id|ssh-alias> fm-host-availability.sh yield
+[exit 64]
+### yield while lent gives the PC back
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh yield
+yield hook ran with 0 arguments
+[exit 0]
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh status
+v=1 mode=mine effective=closed reason=mode-mine power=away since=1 updated=1798298661
+[exit 0]
+
+$ timeout 60 bin/fm-on.sh lab fm-remote-doctor.sh
+host-unavailable: effective=closed reason=mode-mine
+[exit 69]
+### adversarial state files behind the host link
+-- stale stamp (-60s)
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh status
+effective=closed reason=unknown
+[exit 0]
+
+$ timeout 60 bin/fm-on.sh lab fm-remote-doctor.sh
+host-unavailable: effective=closed reason=unknown
+[exit 69]
+-- future stamp (+600s)
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh status
+effective=closed reason=unknown
+[exit 0]
+
+$ timeout 60 bin/fm-on.sh lab fm-remote-doctor.sh
+host-unavailable: effective=closed reason=unknown
+[exit 69]
+-- two lines
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh status
+effective=closed reason=unknown
+[exit 0]
+
+$ timeout 60 bin/fm-on.sh lab fm-remote-doctor.sh
+host-unavailable: effective=closed reason=unknown
+[exit 69]
+-- repeated key
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh status
+effective=closed reason=unknown
+[exit 0]
+
+$ timeout 60 bin/fm-on.sh lab fm-remote-doctor.sh
+host-unavailable: effective=closed reason=unknown
+[exit 69]
+-- unknown version
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh status
+effective=closed reason=unknown
+[exit 0]
+
+$ timeout 60 bin/fm-on.sh lab fm-remote-doctor.sh
+host-unavailable: effective=closed reason=unknown
+[exit 69]
+-- capitalised value
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh status
+effective=closed reason=unknown
+[exit 0]
+
+$ timeout 60 bin/fm-on.sh lab fm-remote-doctor.sh
+host-unavailable: effective=closed reason=unknown
+[exit 69]
+-- dangling link
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh status
+effective=closed reason=unknown
+[exit 0]
+
+$ timeout 60 bin/fm-on.sh lab fm-remote-doctor.sh
+host-unavailable: effective=closed reason=unknown
+[exit 69]
+-- no link: an ungated host behaves as before
+
+$ timeout 60 bin/fm-on.sh lab fm-host-availability.sh status
+effective=open reason=not-gated
+[exit 0]
+
+$ timeout 60 bin/fm-on.sh lab fm-remote-doctor.sh
+ok: remote second-mate readiness confirmed on this host
+[exit 0]

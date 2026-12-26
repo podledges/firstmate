@@ -1,0 +1,25 @@
+### S7 the owner takes the PC while commands are running
+-- mutating command already running (lab-only 15s command): cancelled, reported as completion unknown (255)
+
+$ bin/fm-on.sh lab fm-lab-slow.sh
+error: this host stopped being available (closed, mode-mine) while fm-lab-slow.sh was running; completion is unknown
+[exit 255]
+returned 1s after the host closed
+started=15:29:06 finished=never (cancelled)
+-- read-only wait already running: reports 69 (nothing acted)
+
+$ bin/fm-on.sh lab fm-remote-delta-read.sh <status file> 0 0 25
+error: prefix-sha256 must be 64 hexadecimal characters
+[exit 1]
+returned 0s after the host froze
+
+$ timeout 30 bin/fm-on.sh lab fm-host-availability.sh status
+v=1 mode=lend effective=open reason=ok power=away since=1 updated=1798298968
+[exit 0]
+-- (retry with a valid prefix hash) read-only wait already running: reports 69 (nothing acted)
+still running after 3s: yes
+
+$ bin/fm-on.sh lab fm-remote-delta-read.sh state/parent-route/lab.status 0 <sha256-of-empty> 25
+host-unavailable: effective=frozen reason=gpu
+[exit 69]
+returned 1s after the host froze

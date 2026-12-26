@@ -1,0 +1,24 @@
+### NixOS observation (pre-existing; bin/fm-remote-job-{lib,worker}.sh are unchanged by this change)
+$ ls /bin /usr/bin   # on this NixOS WSL machine
+/bin:
+bash
+init
+login
+mount
+mount.drvfs
+nixos-wsl-recovery
+sh
+wslinfo
+wslpath
+
+/usr/bin:
+env
+$ bin/fm-remote-home-seed.sh lab lent-pc ...   # against a host with that layout
+error: remote job worker did not report ready after startup
+error: remote provisioning failed; registry restored
+worker log: remote-job-worker: cannot acquire or safely reclaim worker ownership
+cause: fm_remote_job_process_start/command accept only /bin/ps or /usr/bin/ps:
+973:  if [ -x /bin/ps ]; then ps_bin=/bin/ps; elif [ -x /usr/bin/ps ]; then ps_bin=/usr/bin/ps; else return 1; fi
+982:  if [ -x /bin/ps ]; then ps_bin=/bin/ps; elif [ -x /usr/bin/ps ]; then ps_bin=/usr/bin/ps; else return 1; fi
+991:  if [ -x /bin/ps ]; then ps_bin=/bin/ps; elif [ -x /usr/bin/ps ]; then ps_bin=/usr/bin/ps; else return 1; fi
+All later live evidence was taken inside a private mount namespace that supplied /bin/ps and /usr/bin/ps.

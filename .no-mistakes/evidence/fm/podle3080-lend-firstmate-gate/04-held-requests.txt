@@ -1,0 +1,34 @@
+### S5 requests made while the owner has the PC are held, then delivered once, in order, on reopen
+
+$ timeout 90 bin/fm-send.sh fm-lab first held request
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.
+fm-send: holding the steer to remote secondmate lab (the owner has the PC); queue id=00000000001798298597-783881-0002861062-a681d7b6088acb37 delivers once when that host is available. Do not resend.
+[exit 4]
+
+$ timeout 90 bin/fm-send.sh fm-lab second held request
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.
+fm-send: holding the steer to remote secondmate lab (an earlier request to it is still held); queue id=00000000001798298598-357575-0002864324-9559006f1b86eed6 delivers once when that host is available. Do not resend.
+[exit 4]
+held records: 2; remote inbox messages: 0
+
+$ timeout 90 bin/fm-send.sh fm-lab --key Escape
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.
+host-unavailable: effective=closed reason=mode-mine
+fm-send: key 'Escape' refused for remote secondmate lab because its host is not lent to Firstmate right now; delayed special keys are never queued
+[exit 4]
+after 8s closed: held=2 watcher output lines=4 pending-reply escalations=0
+### the PC is lent again
+held records: 0; quarantined: 0
+remote inbox after reopen + 10s more supervision (name order = arrival order):
+--- 001.msg
+schema=fm-task-inbox.v1
+at=2026-12-26T15:23:32Z
+--
+[fm-from-firstmate]⁣corr=717423b3309e02e2 first held request
+--- 002.msg
+schema=fm-task-inbox.v1
+at=2026-12-26T15:23:36Z
+--
+[fm-from-firstmate]⁣corr=9b61ba6ae1c9fae3 second held request
+
+note: watcher output during the closed window is only 'check: rearm-resurface' (the watcher's own re-arm notice after being stopped by this driver), not a host alarm.
