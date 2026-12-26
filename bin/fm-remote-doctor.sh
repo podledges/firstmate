@@ -392,10 +392,17 @@ remote_job_identity_ok() {
 
 # --- Linux services ----------------------------------------------------------
 
-# This account must run its own units but cannot keep them; check_lingering
-# reports why.
-service_blocked() { # <scope>
-  [ "$1" = user ] && [ -n "$SERVICE_GAP" ]
+# This account must run its own unit but --fix cannot repair it: the account
+# cannot keep units (check_lingering reports why), or the unit file is a symlink
+# Firstmate did not create. Leaves the operator's step in SERVICE_BLOCK.
+service_blocked() { # <scope> <unit>
+  local path
+  [ "$1" = user ] || return 1
+  SERVICE_BLOCK="close the lingering gap first"
+  [ -z "$SERVICE_GAP" ] || return 0
+  path=$(fm_remote_service_unit_path "${HOME:-}" "$2")
+  SERVICE_BLOCK="remove the symlink $path where it is managed, or declare $2 as a system unit"
+  [ -L "$path" ]
 }
 
 check_lingering() {
@@ -461,8 +468,8 @@ check_service_unit() { # <check> <scope> <unit> <text>
           "enable $unit in that host's system configuration"
         ;;
     esac
-  elif service_blocked "$scope"; then
-    record "$check" "human: $unit cannot be kept running for this account" "close the lingering gap first"
+  elif service_blocked "$scope" "$unit"; then
+    record "$check" "human: the user unit $unit cannot be repaired for this account" "$SERVICE_BLOCK"
   elif [ -z "$text" ]; then
     record "$check" "human: $unit cannot be written, because herdr does not resolve or a path contains a quote, backslash, % or \$" \
       "install herdr and keep the Firstmate checkout at a path without those characters"
@@ -483,8 +490,8 @@ check_remote_job_service() {
   case "$pid" in ''|*[!0-9]*) pid= ;; *) kill -0 "$pid" 2>/dev/null || pid= ;; esac
   if [ -n "$pid" ] && fm_remote_service_tracks "$pid"; then
     record remote-job-worker-loaded "ok: the $JOB_SCOPE unit $FM_REMOTE_JOB_UNIT runs the worker (pid $pid)"
-  elif service_blocked "$JOB_SCOPE"; then
-    record remote-job-worker-loaded "human: $FM_REMOTE_JOB_UNIT does not run the worker" "close the lingering gap first"
+  elif service_blocked "$JOB_SCOPE" "$FM_REMOTE_JOB_UNIT"; then
+    record remote-job-worker-loaded "human: $FM_REMOTE_JOB_UNIT does not run the worker" "$SERVICE_BLOCK"
   elif [ -n "$pid" ]; then
     record remote-job-worker-loaded "fixable: the worker (pid $pid) runs outside $FM_REMOTE_JOB_UNIT, so it would not come back after a restart" \
       "rerun this command with --fix to move it into its service"
@@ -556,9 +563,9 @@ check_remote_job_worker() {
       record remote-job-worker-loaded "skip: Aqua launch agents do not apply on $PLATFORM"
     fi
   fi
-  if ! remote_job_probe_ok && service_blocked "$JOB_SCOPE"; then
-    record remote-job-probe "human: the remote job worker is not answering and its service cannot be started" \
-      "close the lingering gap first"
+  if ! remote_job_identity_ok && service_blocked "$JOB_SCOPE" "$FM_REMOTE_JOB_UNIT"; then
+    record remote-job-probe "human: no current remote job worker is answering and its service cannot be repaired" \
+      "$SERVICE_BLOCK"
   elif ! remote_job_probe_ok; then
     record remote-job-probe "fixable: the remote job worker has not reported a fresh probe" \
       "rerun this command with --fix to restart the worker, then rerun through fm-on.sh"
@@ -837,9 +844,9 @@ check_herdr_server() {
     if [ "$PLATFORM" != darwin ]; then
       if herdr_server_owned; then
         record herdr-server "ok: session $HERDR_SESSION_NAME is running"
-      elif service_blocked "$HERDR_SCOPE"; then
+      elif service_blocked "$HERDR_SCOPE" "$FM_REMOTE_HERDR_UNIT"; then
         record herdr-server "human: session $HERDR_SESSION_NAME runs outside $FM_REMOTE_HERDR_UNIT, so it would not come back after a restart" \
-          "close the lingering gap first"
+          "$SERVICE_BLOCK"
       else
         record herdr-server "fixable: session $HERDR_SESSION_NAME runs outside $FM_REMOTE_HERDR_UNIT, so it would not come back after a restart" \
           "rerun this command with --fix so the service takes the session over (its current panes close and the parent firstmate relaunches its mates)"
@@ -872,9 +879,9 @@ check_herdr_server() {
       "close the login-session gap first; a server started over SSH would not belong to an Aqua session"
     return 0
   fi
-  if service_blocked "$HERDR_SCOPE"; then
-    record herdr-server "human: the herdr server for session $HERDR_SESSION_NAME is not running and its service cannot be started" \
-      "close the lingering gap first"
+  if service_blocked "$HERDR_SCOPE" "$FM_REMOTE_HERDR_UNIT"; then
+    record herdr-server "human: the herdr server for session $HERDR_SESSION_NAME is not running and its service cannot be repaired" \
+      "$SERVICE_BLOCK"
     return 0
   fi
   record herdr-server "fixable: the herdr server for session $HERDR_SESSION_NAME is not running" \

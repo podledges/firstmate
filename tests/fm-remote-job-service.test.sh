@@ -419,6 +419,22 @@ doctor 0 --fix
 assert_no_grep '# edited' "$UNITS/$JOB" "the edited unit was not rewritten"
 pass "with lingering the units are written, enabled, started, and repaired"
 
+new_case
+mkdir -p "$UNITS"
+printf '[Unit]\n' > "$C/managed.service"
+ln -s "$C/managed.service" "$UNITS/$JOB"
+ln -s "$C/managed.service" "$UNITS/$HERDR"
+doctor 1 --fix
+for check in remote-job-worker remote-job-worker-loaded remote-job-probe herdr-service herdr-server; do
+  assert_contains "$OUT" "check $check=human:" "$check offered a repair through a symlinked user unit"
+done
+assert_contains "$OUT" "action: herdr-service: remove the symlink $UNITS/$HERDR where it is managed, or declare $HERDR as a system unit" \
+  "the symlinked unit gap named no step"
+[ ! -s "$LOG" ] || fail "a symlinked user unit was acted on: $(cat "$LOG")"
+[ -L "$UNITS/$JOB" ] || fail "--fix replaced the symlinked worker unit"
+[ -L "$UNITS/$HERDR" ] || fail "--fix replaced the symlinked Herdr unit"
+pass "a symlinked user unit is left to a person on a host that declares none"
+
 # --- processes started outside the services ----------------------------------
 
 new_case
