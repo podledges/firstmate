@@ -304,7 +304,7 @@ Who owns them depends on the host:
 | Any other Linux host | Writes and enables them as user units under `~/.config/systemd/user/`. |
 
 A host that declares the units must start them at boot and let the account run those `sudo` commands for each unit without a password.
-A declared unit counts as starting at boot when it is `enabled`, or when it is `static` or `generated` and another unit wants or requires it.
+A declared unit counts as starting at boot when it is `enabled`, or when it is `static`, `generated`, or `linked` and another unit wants or requires it.
 The worker unit must run `bin/fm-remote-job-worker.sh` from the route's `root:`.
 
 A user unit of the same name left from before the host declared the units is a `fixable:` gap, and `--fix` disables, stops, and removes it.

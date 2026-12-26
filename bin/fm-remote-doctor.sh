@@ -214,14 +214,15 @@ herdr_server_owned() {
 # other way is never mistaken for it. Reads the unit last loaded into
 # FM_REMOTE_SERVICE_*.
 herdr_service_owns_server() {
-  local socket inode holder
+  local socket inode path holder
   socket=$(herdr_server_status_json | jq -r '.server.socket // empty' 2>/dev/null) || return 1
-  [ -n "$socket" ] || return 1
-  while read -r inode; do
+  socket=$(fm_backend_herdr_canonical_socket_path "$socket") || return 1
+  while read -r inode path; do
+    [ "$(fm_backend_herdr_canonical_socket_path "$path")" = "$socket" ] || continue
     while IFS=/ read -r _ _ holder _; do
       ! fm_remote_service_tracks "$holder" || return 0
     done < <(find /proc/[0-9]*/fd -lname "socket:\[$inode\]" 2>/dev/null)
-  done < <(awk -v path="$socket" '$8 == path { print $7 }' /proc/net/unix 2>/dev/null)
+  done < <(awk -v name="${socket##*/}" '{ n = split($8, part, "/") } n > 1 && part[n] == name { print $7, $8 }' /proc/net/unix 2>/dev/null)
   return 1
 }
 
@@ -454,7 +455,7 @@ check_service_unit() { # <check> <scope> <unit> <text>
       return 0
     fi
     case "$FM_REMOTE_SERVICE_ENABLED:$FM_REMOTE_SERVICE_PULLED" in
-      enabled:*|static:?*|generated:?*) record "$check" "ok: this host declares the system unit $unit" ;;
+      enabled:*|static:?*|generated:?*|linked:?*) record "$check" "ok: this host declares the system unit $unit" ;;
       *)
         record "$check" "human: this host's system unit $unit does not start at boot (${FM_REMOTE_SERVICE_ENABLED:-unknown})" \
           "enable $unit in that host's system configuration"

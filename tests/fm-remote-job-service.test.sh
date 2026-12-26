@@ -75,7 +75,9 @@ case "$verb" in
     load=not-found enabled='' user='' wanted=''
     if [ "$scope" = system ] && [ -f "$state.declared" ]; then
       load=loaded enabled=enabled user=$(cat "$state.declared")
-      [ ! -f "$state.static" ] || { enabled=static wanted=$(cat "$state.static"); }
+      for pulled in static linked; do
+        [ ! -f "$state.$pulled" ] || { enabled=$pulled wanted=$(cat "$state.$pulled"); }
+      done
     elif [ "$scope" = user ] && [ -f "$HOME/.config/systemd/user/$unit" ]; then
       load=loaded enabled=disabled
       [ ! -f "$state.enabled" ] || enabled=enabled
@@ -116,6 +118,7 @@ case "$verb" in
       firstmate-remote-job.service) program=(env FM_ROOT_OVERRIDE="$TEST_REPO" "$TEST_REPO/bin/fm-remote-job-worker.sh") ;;
       *) program=(herdr server --session fm-remote) ;;
     esac
+    [ ! -L "$state.socket-dir" ] || export FAKE_SOCKET_DIR="$state.socket-dir"
     [ ! -f "$state.wrapped" ] || program=(bash -c '"$@"; exit' _ "${program[@]}")
     "${program[@]}" < /dev/null >> "$FAKE/$unit.log" 2>&1 &
     printf '%s\n' "$!" > "$state.pid"
@@ -126,7 +129,7 @@ SH
 #!/usr/bin/env python3
 import json, os, socket, sys
 fake = os.path.abspath(__file__).rsplit("/home/.local/bin/", 1)[0] + "/systemd"
-path = fake + "/h.sock"
+path = os.environ.get("FAKE_SOCKET_DIR", fake) + "/h.sock"
 def ask(message):
     c = socket.socket(socket.AF_UNIX); c.connect(path); c.sendall(message); c.recv(9); c.close()
 try:
@@ -251,6 +254,18 @@ kill -0 "$worker" || fail "--fix stopped a wrapped worker"
 kill -0 "$server" || fail "--fix stopped a wrapped Herdr server"
 pass "a declared unit that wraps its program without exec owns it"
 
+new_case
+declare_system_units "$(id -un)"
+ln -s "$FAKE" "$FAKE/system-$HERDR.socket-dir"
+doctor 0 --fix
+assert_contains "$OUT" 'check herdr-server=ok:' "a server bound through a symlinked path was not the unit's"
+server=$(cat "$FAKE/servers")
+: > "$LOG"
+doctor 0 --fix
+[ ! -s "$LOG" ] || fail "--fix restarted a server bound through a symlinked path: $(cat "$LOG")"
+kill -0 "$server" || fail "--fix stopped a server bound through a symlinked path"
+pass "a server that bound its socket through a symlinked path is still its unit's"
+
 # A secondmate home with one recorded endpoint, and a capture of it run as a
 # real worker job, which is what a parent's read does.
 seed_endpoint() {
@@ -310,6 +325,14 @@ assert_contains "$OUT" "check herdr-service=human: this host's system unit $HERD
 printf 'multi-user.target\n' > "$FAKE/system-$HERDR.static"
 doctor 0
 pass "a static system unit counts as starting at boot only when another unit pulls it in"
+
+rm -f "$FAKE/system-$HERDR.static"
+printf '' > "$FAKE/system-$HERDR.linked"
+doctor 1
+assert_contains "$OUT" "check herdr-service=human: this host's system unit $HERDR does not start at boot (linked)" "a linked unit nothing pulls in passed"
+printf 'firstmate.target\n' > "$FAKE/system-$HERDR.linked"
+doctor 0
+pass "a linked system unit counts as starting at boot only when another unit pulls it in"
 
 # --- user units a system unit replaces ---------------------------------------
 
