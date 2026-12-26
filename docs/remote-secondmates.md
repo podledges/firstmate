@@ -634,7 +634,7 @@ bin/fm-on.sh <secondmate-id> fm-host-availability.sh yield
 | Launch or relaunch | Prints one `deferred:` line and exits 75; nothing is repaired or started. |
 | Automatic recovery of a dead second mate | Waits, without using up a relaunch attempt. |
 | Startup and ordinary supervision | Raise nothing; a host that stops answering after a refusal is treated as asleep, not lost. |
-| A routed request | `fm-send` exits 4 and holds it under `state/send-queue/`; the watcher delivers held requests in order, each once, after the host is lent again. |
+| A routed request | `fm-send` exits 4 and holds it under `state/send-queue/`; the watcher delivers held requests in order, each once, after the host is lent again. One that keeps failing for 10 minutes against an open host raises one `blocked:` status line while retries continue. |
 | A backlog handoff | Exits 75 and the items stay in the primary backlog; one already staged finishes from its outbox by itself. |
 | Fleet view and `fm-crew-state.sh` | Say that the owner has the PC, or is gaming. |
 

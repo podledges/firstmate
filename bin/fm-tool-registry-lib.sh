@@ -163,6 +163,7 @@ fm_tool_registry_validate() {
     CONFIG_PROBLEM=$problem
     return 1
   fi
+  # shellcheck disable=SC2034 # Read by the scripts that source this library.
   CONFIG_PROBLEM=
   return 0
 }

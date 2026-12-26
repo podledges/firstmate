@@ -87,6 +87,7 @@ hold_open() {
       sleep 0.2
     done
     line frozen game > "$STATE_LINE.tmp" && mv -f "$STATE_LINE.tmp" "$STATE_LINE" ) &
+  # shellcheck disable=SC2031 # The background PID is captured immediately in this shell.
   HOLDER=$!
 }
 

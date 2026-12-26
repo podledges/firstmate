@@ -144,7 +144,9 @@ host() { # <effective> <reason>
 printf 'open ok\n' > "$TMP_ROOT/want"
 printf normal > "$TMP_ROOT/mode"
 ln -s "$TMP_ROOT/state-line" "$LINK"
-keeper & KEEPER=$!
+keeper &
+# shellcheck disable=SC2031 # The background PID is captured immediately in this shell.
+KEEPER=$!
 
 records() { find "$INBOX" -name '*.msg' 2>/dev/null | wc -l | tr -d ' '; }
 bodies() { find "$INBOX" -name '*.msg' -exec cat {} + 2>/dev/null; }
@@ -158,6 +160,7 @@ watch_start() {
   FM_SECONDMATE_LIVENESS_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 \
     FM_HEARTBEAT=999999 lent_env exec "$ROOT/bin/fm-watch.sh" \
     > "$TMP_ROOT/watch.out" 2> "$TMP_ROOT/watch.err" &
+  # shellcheck disable=SC2031 # The background PID is captured immediately in this shell.
   WATCH_PID=$!
 }
 watch_stop() {
@@ -278,7 +281,8 @@ host open ok
 all_delivered() { [ "$(held)" = 0 ]; }
 supervise 150 all_delivered
 [ "$(held)" = 0 ] || fail "reopening did not deliver the held requests: $(cat "$TMP_ROOT/watch.err")"
-supervise 5
+relaunched() { [ "$(count relaunched "$PARENT/state/.secondmate-relaunch-lab")" -ge 1 ]; }
+supervise 60 relaunched
 [ "$(bodies | grep -c 'first held request')" = 1 ] || fail "the first request was not recorded exactly once"
 [ "$(bodies | grep -c 'second held request')" = 1 ] || fail "the second request was not recorded exactly once"
 first=$(grep -l 'first held request' "$INBOX"/*.msg "$INBOX"/handled/*.msg 2>/dev/null)
@@ -299,28 +303,65 @@ supervise 150 all_delivered
 pass "a request that landed before its attempt was cut off is not recorded twice"
 
 # A replay that died with its watcher, after the mate had already answered.
+tick() {
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  lent_env env FM_TASK_INBOX_LOCK_WAIT_SECS="${LOCK_WAIT:-10}" bash -c \
+    '. "$1/bin/fm-send-queue-lib.sh"; fm_send_queue_tick "$2" "$2/state" "$1/bin/fm-send.sh"' \
+    _ "$ROOT" "$PARENT" >/dev/null
+}
 host closed mode-mine
 rc=0
 lent_env "$ROOT/bin/fm-send.sh" fm-lab 'answered before retirement' 2> "$TMP_ROOT/send.err" || rc=$?
 expect_code 4 "$rc" "request to a closed host"
 queued=$(find "$PARENT/state/send-queue" -maxdepth 1 -name '*.pending')
 corr_rec="$PARENT/state/pending-replies/$(cat "$queued/corr")"
-printf 'delivered_epoch=1\nphase=resolved\n' >> "$corr_rec"
-mv "$queued" "${queued%.pending}.sending"
+cp -R "$queued" "$TMP_ROOT/claimed"
 host open ok
 rm -f "$PARENT/state/.host-availability-lab"
-supervise 150 all_delivered
+tick
+printf 'phase=resolved\n' >> "$corr_rec"
+cp -R "$TMP_ROOT/claimed" "${queued%.pending}.sending"
+tick
 [ "$(held)" = 0 ] || fail "an answered request was not retired"
 [ -z "$(find "$PARENT/state/send-queue" -maxdepth 1 -name '*.failed')" ] || fail "an answered request was quarantined"
+[ "$(bodies | grep -c 'answered before retirement')" = 1 ] || fail "an answered request was recorded twice"
 pass "a held request already delivered and answered is retired, not quarantined"
 
+# A follow-up naming an earlier delivered correlation still needs its own delivery.
+quoted=$(bodies | grep 'first held request' | grep -oE 'corr=[a-f0-9]{16}' | head -1)
+[ -n "$quoted" ] || fail "no delivered correlation to quote"
+host closed mode-mine
+rc=0
+lent_env "$ROOT/bin/fm-send.sh" fm-lab "follow-up on $quoted" 2> "$TMP_ROOT/send.err" || rc=$?
+expect_code 4 "$rc" "follow-up to a closed host"
+host open ok
+rm -f "$PARENT/state/.host-availability-lab"
+tick
+[ "$(held)" = 0 ] || fail "the follow-up did not leave the outbox"
+[ "$(bodies | grep -c "follow-up on $quoted")" = 1 ] || fail "a follow-up quoting a delivered correlation was not delivered once"
+pass "a held follow-up quoting a delivered correlation is delivered on reopening"
+
+printf 'needs-decision [key=choice]: pick one\n' >> "$PARENT/state/lab.status"
+host closed mode-mine
+for text in 'answer alpha' 'answer bravo'; do
+  rc=0
+  lent_env "$ROOT/bin/fm-send.sh" fm-lab --resolve-key choice "$text" 2> "$TMP_ROOT/send.err" || rc=$?
+  expect_code 4 "$rc" "decision answer to a closed host"
+done
+host open ok
+rm -f "$PARENT/state/.host-availability-lab"
+tick
+[ "$(held)" = 0 ] || fail "a second answer to one key stayed held"
+[ -z "$(find "$PARENT/state/send-queue" -maxdepth 1 -name '*.failed')" ] || fail "a second answer to one key was quarantined"
+[ "$(bodies | grep -c 'answer alpha')" = 1 ] || fail "the first answer was not recorded exactly once"
+[ "$(bodies | grep -c 'answer bravo')" = 1 ] || fail "the second answer was not recorded exactly once"
+first=$(grep -l 'answer alpha' "$INBOX"/*.msg "$INBOX"/handled/*.msg 2>/dev/null)
+second=$(grep -l 'answer bravo' "$INBOX"/*.msg "$INBOX"/handled/*.msg 2>/dev/null)
+[[ "${first##*/}" < "${second##*/}" ]] || fail "held answers were delivered out of order"
+[ "$(count '^resolved \[key=choice\]' "$PARENT/state/lab.status")" = 1 ] || fail "the answered decision was not closed once"
+pass "two held answers to one decision both arrive"
+
 # A replay that meets a busy lock or an unready worker waits for its next turn.
-tick() {
-  # shellcheck disable=SC2016 # expanded by the inner shell
-  lent_env env FM_TASK_INBOX_LOCK_WAIT_SECS=0 bash -c \
-    '. "$1/bin/fm-send-queue-lib.sh"; fm_send_queue_tick "$2" "$2/state" "$1/bin/fm-send.sh"' \
-    _ "$ROOT" "$PARENT" >/dev/null
-}
 still_held() { # <why>
   [ "$(held)" = 1 ] || fail "$1: the request did not stay held"
   [ -z "$(find "$PARENT/state/send-queue" -maxdepth 1 -name '*.failed')" ] || fail "$1: the request was quarantined"
@@ -342,9 +383,10 @@ rm -f "$TMP_ROOT/lock.release"
 FM_HOME="$PARENT" bash -c '. "$1"; fm_lock_acquire_wait "$2"; touch "$3.held"
   while [ ! -e "$3" ]; do sleep 0.05; done; fm_lock_release "$2"' \
   _ "$ROOT/bin/fm-wake-lib.sh" "$meta_lock" "$TMP_ROOT/lock.release" &
+# shellcheck disable=SC2031 # The background PID is captured immediately in this shell.
 locker=$!
 until [ -e "$TMP_ROOT/lock.release.held" ]; do sleep 0.05; done
-tick
+LOCK_WAIT=0 tick
 touch "$TMP_ROOT/lock.release"
 wait "$locker"
 still_held "a busy parent record lock"
@@ -352,6 +394,49 @@ tick
 [ "$(held)" = 0 ] || fail "the request did not deliver once the trouble cleared"
 [ "$(bodies | grep -c 'held through a slow restart')" = 1 ] || fail "the retried request was not recorded exactly once"
 pass "a held request survives lock contention and an unready worker"
+
+# Failing against an open host is reported once, after the bound.
+opened() { count '^blocked \[key=held-send-' "$PARENT/state/lab.status"; }
+closed_again() { count '^resolved \[key=held-send-' "$PARENT/state/lab.status"; }
+retry() { rm -f "$PARENT"/state/send-queue/*.pending/attempted-epoch; tick; }
+age_failure() {
+  local since
+  since=$(find "$PARENT/state/send-queue" -name failing-since)
+  [ -n "$since" ] || fail "a failure against an open host was not timed"
+  printf '%s' "$(($(date +%s) - 601))" > "$since"
+}
+host closed mode-mine
+rc=0
+lent_env "$ROOT/bin/fm-send.sh" fm-lab 'held against a broken worker' 2> "$TMP_ROOT/send.err" || rc=$?
+expect_code 4 "$rc" "request to a closed host"
+host open ok
+rm -f "$PARENT/state/.host-availability-lab"
+printf 'busy:fm-remote-secondmate-control.sh send' > "$TMP_ROOT/mode"
+tick
+retry
+[ "$(opened)" = 0 ] || fail "a blocker was raised before the bound"
+age_failure
+host closed mode-mine
+printf normal > "$TMP_ROOT/mode"
+retry
+retry
+[ -z "$(find "$PARENT/state/send-queue" -name failing-since)" ] || fail "time on a closed host still counts"
+host open ok
+rm -f "$PARENT/state/.host-availability-lab"
+printf 'busy:fm-remote-secondmate-control.sh send' > "$TMP_ROOT/mode"
+retry
+[ "$(opened)" = 0 ] || fail "closed time counted toward the bound"
+age_failure
+retry
+retry
+[ "$(opened)" = 1 ] || fail "expected one blocker after the bound, found $(opened)"
+assert_grep 'exit 70 on lent-pc' "$PARENT/state/lab.status" "the blocker did not name the host and exit status"
+[ "$(closed_again)" = 0 ] || fail "the blocker was resolved while still failing"
+printf normal > "$TMP_ROOT/mode"
+retry
+[ "$(held)" = 0 ] || fail "the request did not deliver once the worker recovered"
+[ "$(closed_again)" = 1 ] || fail "delivery did not resolve the blocker"
+pass "a request failing against an open host raises one blocker that delivery resolves"
 
 # A host that closes under a relaunch or a config reread is deferred too.
 printf 'cut:fm-remote-secondmate-control.sh relaunch' > "$TMP_ROOT/mode"

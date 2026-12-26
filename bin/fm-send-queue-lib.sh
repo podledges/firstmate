@@ -34,7 +34,10 @@
 # most once per FM_SEND_QUEUE_REMOTE_RETRY_SECS after that. Its delivery is
 # idempotent - the remote write deduplicates on the correlation the record
 # carries - so an interrupted attempt goes back to .pending instead of being
-# quarantined.
+# quarantined. Retries have no limit. When a held request has been failing
+# against an open host for FM_SEND_QUEUE_REMOTE_BLOCKED_SECS, one keyed
+# blocked: line goes to that mate's status log; it is resolved when the record
+# is retired or its host closes, and closed time does not count.
 #
 # fm-send itself remains the delivery owner. The queue replays the original
 # selector, plain message, resolve keys, and pending-reply correlation through
@@ -47,8 +50,11 @@
 
 # shellcheck source=bin/fm-host-availability-lib.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/fm-host-availability-lib.sh"
+# shellcheck source=/dev/null # Its callers already expand this graph.
+. "$(dirname -- "${BASH_SOURCE[0]}")/fm-classify-lib.sh"
 
 FM_SEND_QUEUE_REMOTE_RETRY_SECS=60
+FM_SEND_QUEUE_REMOTE_BLOCKED_SECS=600
 FM_SEND_DEFERRED_EXIT=${FM_SEND_DEFERRED_EXIT:-4}
 FM_SEND_LEASE_REFUSE_EXIT=${FM_LEASE_REFUSE_EXIT:-6}
 
@@ -100,6 +106,7 @@ fm_send_queue_record_retire() {  # <record-dir>
   for file in "$rec"/*; do
     [ -f "$file" ] && [ ! -L "$file" ] || return 1
   done
+  fm_send_queue_record_recovered "$rec" || true
   # Retirement itself is the atomic rename. Cleanup after that point is best
   # effort: a crash or filesystem error may leave inert .retired evidence, but
   # no future queue scan can mistake the delivered record for pending work.
@@ -200,11 +207,50 @@ fm_send_queue_drop_target() {  # <state> <resolved-target>
   done
 }
 
+fm_send_queue_append_status() {  # <state> <resolved-target> <line>
+  printf '%s\n' "$(status_stamp_line "$3")" >> "$1/${2#remote:}.status"
+}
+
+# Forget how long a record has been failing and close the blocker it raised.
+fm_send_queue_record_recovered() {  # <record-dir>
+  local rec=$1 target='' key=''
+  [ -e "$rec/failing-since" ] || return 0
+  if fm_send_queue_read_var "$rec/blocked-key" key; then
+    fm_send_queue_read_var "$rec/resolved-target" target || return 1
+    fm_send_queue_append_status "${rec%/send-queue/*}" "$target" \
+      "resolved [key=$key]: the held request is no longer failing against an open host" || return 1
+  fi
+  rm -f -- "$rec/failing-since" "$rec/blocked-key"
+}
+
+# Count one failure fm-send recorded against an open host, and report it once.
+fm_send_queue_record_failing() {  # <state> <record-dir> <resolved-target>
+  local state=$1 rec=$2 target=$3 failure='' since='' now key
+  fm_send_queue_read_var "$rec/host-failure" failure || return 0
+  rm -f -- "$rec/host-failure"
+  now=$(date +%s)
+  if ! fm_send_queue_read_var "$rec/failing-since" since; then
+    fm_send_queue_write_field "$rec" failing-since "$now"
+    return
+  fi
+  [ ! -e "$rec/blocked-key" ] || return 0
+  [ $((now - since)) -ge "$FM_SEND_QUEUE_REMOTE_BLOCKED_SECS" ] || return 0
+  key=${rec##*/}
+  key=${key%.*}
+  key=held-send-${key##*-}
+  fm_send_queue_append_status "$state" "$target" \
+    "blocked [key=$key]: a request held for ${target#remote:} has failed with $failure for $((now - since))s while the host is open; it is still retried" \
+    && fm_send_queue_write_field "$rec" blocked-key "$key"
+}
+
 # 0 while a held remote record must keep waiting.
 fm_send_queue_remote_waits() {  # <state> <record-dir> <resolved-target>
   local attempted=0
   case "$3" in remote:*) ;; *) return 1 ;; esac
-  fm_host_availability_noted_closed "$1" "${3#remote:}" && return 0
+  if fm_host_availability_noted_closed "$1" "${3#remote:}"; then
+    fm_send_queue_record_recovered "$2" || true
+    return 0
+  fi
   fm_send_queue_read_var "$2/attempted-epoch" attempted || return 1
   case "$attempted" in ''|*[!0-9]*) return 1 ;; esac
   [ $(($(date +%s) - attempted)) -lt "$FM_SEND_QUEUE_REMOTE_RETRY_SECS" ]
@@ -341,7 +387,10 @@ EOF_KEYS
       "$FM_SEND_DEFERRED_EXIT"|"$FM_SEND_LEASE_REFUSE_EXIT")
         rm -f -- "$err"
         case "$target" in
-          remote:*) fm_send_queue_write_field "$rec" attempted-epoch "$(date +%s)" || true ;;
+          remote:*)
+            fm_send_queue_write_field "$rec" attempted-epoch "$(date +%s)" || true
+            fm_send_queue_record_failing "$state" "$rec" "$target" || true
+            ;;
         esac
         if ! mv -- "$rec" "$pending"; then
           failed=${rec%.sending}.failed

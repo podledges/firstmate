@@ -1082,14 +1082,15 @@ remote_secondmate_teardown() {
   grep -vE "^- $ID( |$)" "$SECONDMATE_REG" > "$tmp" || true
   mv -f -- "$tmp" "$SECONDMATE_REG"
   [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
+  # shellcheck source=bin/fm-send-queue-lib.sh
+  (. "$SCRIPT_DIR/fm-send-queue-lib.sh" && fm_send_queue_drop_target "$STATE" "remote:$ID") \
+    || echo "warning: a held request to retired secondmate $ID could not be discarded; inspect $STATE/send-queue" >&2
   status_retire_presentation_task "$STATE" "$ID" || return 1
   fm_backlog_atomic_transition remove "$STATE/$ID.meta" "task record" "$STATE" || return 1
   rm -f -- "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
     "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" \
     "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
     "$STATE/.host-availability-$ID" "$STATE/.backlog-handoff-$ID.held"
-  (. "$SCRIPT_DIR/fm-send-queue-lib.sh" && fm_send_queue_drop_target "$STATE" "remote:$ID") \
-    || echo "warning: a held request to retired secondmate $ID could not be discarded; inspect $STATE/send-queue" >&2
   printf 'teardown %s complete (remote %s:%s)\n' "$ID" "$remote_host" "$remote_home"
   return 0
 }

@@ -165,7 +165,9 @@
 # the watcher replays it once the host is lent again. A later request to the
 # same mate queues behind it, so order is kept. The replay reuses the same
 # correlation and the remote write deduplicates on it, so a request is recorded
-# there exactly once even when an earlier attempt was cut off. A host that
+# there exactly once even when an earlier attempt was cut off. A request that
+# never left while naming an already delivered correlation is held under a fresh
+# one. A replayed answer closes only the --resolve-key keys still open. A host that
 # cannot be reached is treated the same way only while its last answer was that
 # refusal. A fire-and-forget request, and any caller that sets
 # FM_SEND_NO_DEFER_QUEUE=1, has its own durable retry: it also gets exit 4 but
@@ -472,15 +474,6 @@ if [ -n "${FM_SEND_DEFERRED_TARGET:-}" ] && [ "$T" != "$FM_SEND_DEFERRED_TARGET"
   echo "error: deferred send target changed from $FM_SEND_DEFERRED_TARGET to $T; nothing was typed" >&2
   exit 1
 fi
-if [ -n "${FM_SEND_DEFERRED_RECORD:-}" ] && [ "$TARGET_BACKEND" = remote ] &&
-  [ -n "${FM_PENDING_REPLY_EXISTING_CORR:-}" ]; then
-  fm_pending_reply_reconcile_delivery "$STATE" "$FM_PENDING_REPLY_EXISTING_CORR" || true
-  held_rec=$(fm_pending_reply_path "$STATE" "$FM_PENDING_REPLY_EXISTING_CORR")
-  if [ -n "$(fm_pending_reply_get "$held_rec" delivered_epoch)" ] ||
-    [ "$(fm_pending_reply_get "$held_rec" phase)" = resolved ]; then
-    exit 0
-  fi
-fi
 shift
 
 # Supervision lease guard: a steer is overlap territory between the two Pi
@@ -642,6 +635,15 @@ fm_send_remote_defer() { # <why>
     echo "fm-send: steer not sent to remote secondmate $TARGET_REMOTE_ID: $why; its sender keeps the retry" >&2
     exit "$FM_SEND_DEFERRED_EXIT"
   fi
+  if [ -z "${FM_SEND_DEFERRED_RECORD:-}" ] && [ -n "$PENDING_REPLY_CORR" ] &&
+    [ "${remote_completion_unknown:-0}" = 0 ] &&
+    [ -n "$(fm_pending_reply_get "$(fm_pending_reply_path "$STATE" "$PENDING_REPLY_CORR")" delivered_epoch)" ]; then
+    PENDING_REPLY_CORR=$(fm_pending_reply_create "$FM_HOME" "$STATE" "$TARGET_TASK_ID" "$MESSAGE") || {
+      echo "error: steer not sent to remote secondmate $TARGET_REMOTE_ID ($why): no pending-reply expectation could be created for holding it" >&2
+      exit 1
+    }
+    PENDING_REPLY_CREATED=1
+  fi
   [ -z "$PENDING_REPLY_CORR" ] ||
     fm_pending_reply_reset_known_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
   if [ -n "${FM_SEND_DEFERRED_RECORD:-}" ]; then
@@ -709,6 +711,7 @@ if [ -n "$RESOLVE_KEYS" ]; then
       RESOLVE_HOLD_KEYS="${RESOLVE_HOLD_KEYS}${RESOLVE_HOLD_KEYS:+ }$resolved_hold_id"
       continue
     fi
+    [ -n "${FM_SEND_DEFERRED_RECORD:-}" ] && [ "$TARGET_BACKEND" = remote ] && continue
     echo "error: --resolve-key '$k': no open decision or blocker with that key in $RESOLVE_STATUS_FILE, and no captain-held task '$k' or '$RESOLVE_TASK_ID-decision-$k' still open (already closed or mistyped). Re-check the OPEN DECISIONS listing, then resend without that key or with the right one; nothing was sent." >&2
     exit 1
   done
@@ -908,7 +911,8 @@ else
       existing_corr=$(fm_pending_reply_extract_corr "$MESSAGE")
     fi
     if [ -n "$existing_corr" ] &&
-      fm_pending_reply_corr_reusable "$STATE" "$existing_corr" "$TARGET_TASK_ID"; then
+      { { [ -n "${FM_SEND_DEFERRED_RECORD:-}" ] && [ "$TARGET_BACKEND" = remote ]; } ||
+        fm_pending_reply_corr_reusable "$STATE" "$existing_corr" "$TARGET_TASK_ID"; }; then
       PENDING_REPLY_CORR=$existing_corr
     else
       if [ "$existing_corr_explicit" = 1 ]; then
@@ -1067,6 +1071,8 @@ else
     fi
     if [ -n "${FM_SEND_DEFERRED_RECORD:-}" ] && [ "$remote_rc" -ne 0 ]; then
       if [ "$remote_completion_unknown" -eq 1 ] || [ "$remote_rc" -eq 64 ] || [ "$remote_rc" -eq 70 ]; then
+        fm_send_queue_write_field "$FM_SEND_DEFERRED_RECORD" host-failure \
+          "exit $remote_rc on $TARGET_REMOTE_HOST" || true
         fm_send_remote_defer "its host did not confirm the delivery"
       fi
     fi
@@ -1232,7 +1238,7 @@ else
   # constant doorbell through fm_task_inbox_ring's watcher-owned retry ladder.
   safety=safe
   if [ -z "${FM_SEND_DEFERRED_RECORD:-}" ] && fm_send_queue_has_target "$STATE" "$T"; then
-    safety=prior-deferred-message
+    safety='prior-deferred-message'
   else
     safety=$(fm_backend_input_guard_state "$TARGET_BACKEND" "$T" "$EXPECTED_LABEL")
   fi
