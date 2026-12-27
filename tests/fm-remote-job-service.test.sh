@@ -118,7 +118,7 @@ case "$verb" in
       firstmate-remote-job.service) program=(env FM_ROOT_OVERRIDE="$TEST_REPO" "$TEST_REPO/bin/fm-remote-job-worker.sh") ;;
       *) program=(herdr server --session fm-remote) ;;
     esac
-    [ ! -L "$state.socket-dir" ] || export FAKE_SOCKET_DIR="$state.socket-dir"
+    [ ! -L "${FAKE%/systemd}/ln" ] || export FAKE_SOCKET_DIR="${FAKE%/systemd}/ln"
     [ ! -f "$state.wrapped" ] || program=(bash -c '"$@"; exit' _ "${program[@]}")
     "${program[@]}" < /dev/null >> "$FAKE/$unit.log" 2>&1 &
     printf '%s\n' "$!" > "$state.pid"
@@ -256,7 +256,8 @@ pass "a declared unit that wraps its program without exec owns it"
 
 new_case
 declare_system_units "$(id -un)"
-ln -s "$FAKE" "$FAKE/system-$HERDR.socket-dir"
+# Short, because a socket path is bounded and the runner nests TMPDIR deeply.
+ln -s "$FAKE" "$C/ln"
 doctor 0 --fix
 assert_contains "$OUT" 'check herdr-server=ok:' "a server bound through a symlinked path was not the unit's"
 server=$(cat "$FAKE/servers")

@@ -27,7 +27,7 @@ Every path that provisions or launches one refuses a host that is not ready for 
 
 - `fm-remote` is reserved for remote fleet work and must not be used for personal work.
 - The user's interactive Herdr session remains `default` and is not a remote-secondmate prerequisite.
-- Herdr's remote-session server belongs to the host's own GUI login session rather than to the SSH connection.
+- Herdr's remote-session server belongs to the host's own GUI login session on macOS, and to its [systemd service](#linux-services) on Linux, rather than to the SSH connection.
   As a result, the agent's endpoint survives every disconnection the primary's supervision depends on.
 - Local second mates are unaffected and keep their ordinary backend and session selection.
   So do the workers a remote second mate supervises inside its own home.
@@ -296,6 +296,7 @@ On Linux the worker and the `fm-remote` Herdr server are two systemd services, s
 - `firstmate-remote-job.service`.
 - `firstmate-herdr-fm-remote.service`.
 
+A Linux host therefore needs systemd.
 Who owns them depends on the host:
 
 | Host | What Firstmate does |
@@ -320,7 +321,7 @@ Firstmate does not turn it on; run this once on the host:
 sudo loginctl enable-linger <account>
 ```
 
-Without lingering, the doctor reports a `human:` gap and remote commands are refused.
+Without lingering, the doctor reports a `human:` gap, and a remote command that needs the worker started is refused.
 Firstmate never falls back to a process that a restart would lose.
 
 A worker or server that runs outside its service is a `fixable:` gap.
@@ -345,9 +346,9 @@ Its limits:
 
 ### Steps only a person can take
 
-These steps are never automated and are always reported rather than silently attempted, because SSH cannot create a GUI session from nothing:
+These steps are never automated and are always reported rather than silently attempted:
 
-- The first console login on that Mac, and automatic login in System Settings > Users & Groups when the machine runs headless and must come back on its own after a reboot.
+- The first console login on that Mac, because SSH cannot create a GUI session from nothing, and automatic login in System Settings > Users & Groups when the machine runs headless and must come back on its own after a reboot.
 - FileVault, which holds a reboot at pre-boot authentication before any login session exists.
 - Turning on lingering on a Linux host that does not declare the two services.
 - Installing any missing required tool that no safe wrapper can resolve.
@@ -825,9 +826,10 @@ The doctor performs these account-level checks, and they are only ever exercised
 
 - A real Aqua login session.
 - A real `launchctl` domain.
+- A real systemd manager.
 - A real herdr server.
 
-So the readiness gate's behavior on a genuine Mac remains an operator-run smoke test.
+So the readiness gate's behavior on a genuine Mac or Linux host remains an operator-run smoke test.
 The audit-session facts the guard relies on are recorded with their commands in [runtime backend verification](verification/runtime-backends.md#fm-remote-server-birth-and-login-keychain-access).
 
 ### Read-only post-deploy turnover check
