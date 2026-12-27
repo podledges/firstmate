@@ -1,0 +1,37 @@
+### Host 'fmuser': power off the whole machine, cold boot, then look BEFORE any login by the service account and before any Firstmate command.
+before: boot_id 0bf3c630-8ad3-47f6-beba-f2812d8041ff
+$ ssh root@fmuser   # account 'mate' has not logged in since boot
+mate sessions: 0
+1 1000 mate - 670  manager       - no -
+4    0 root - 1551 user          - no -
+5    0 root - 1558 manager-early - no -
+0
+    752     670 mate     Sun Dec 27 02:23:46 2026 /run/current-system/sw/bin/herdr server --session fm-remote
+    753     670 mate     Sun Dec 27 02:23:46 2026 /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh
+    803     753 mate     Sun Dec 27 02:23:47 2026 /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+    900     803 mate     Sun Dec 27 02:23:47 2026 /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+pid 752 0::/user.slice/user-1000.slice/user@1000.service/app.slice/firstmate-herdr-fm-remote.service
+pid 753 0::/user.slice/user-1000.slice/user@1000.service/app.slice/firstmate-remote-job.service
+pid 803 0::/user.slice/user-1000.slice/user@1000.service/app.slice/firstmate-remote-job.service
+pid 900 0::/user.slice/user-1000.slice/user@1000.service/app.slice/firstmate-remote-job.service
+boot_id 72a88ef5-0c64-40e3-9b1c-96c8412ec8d6 up 28.74s
+
+$ fm-on u fm-remote-doctor.sh   # check only, nothing repaired
+check herdr=ok: /run/current-system/sw/bin/herdr
+check gui-session=skip: no Aqua login session applies on linux
+check lingering=ok: this account's services start at boot and outlive its logins
+check remote-job-worker=ok: the user unit firstmate-remote-job.service matches the Firstmate-owned contract
+check remote-job-worker-loaded=ok: the user unit firstmate-remote-job.service runs the worker (pid 803)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check launchagent=skip: launch agents apply only on darwin
+check launchagent-scope=skip: launch agents apply only on darwin
+check launchagent-loaded=skip: launch agents apply only on darwin
+check herdr-service=ok: the user unit firstmate-herdr-fm-remote.service matches the Firstmate-owned contract
+check herdr-server=ok: session fm-remote is running
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+ok: remote second-mate readiness confirmed on this host
+rc=0
+
+--- unit state from mate's own user manager (read by root, still no mate login) ---
+[firstmate-remote-job] ActiveState=active UnitFileState=enabled ActiveEnterTimestamp=Sun 2026-12-27 02:23:47 UTC MainPID=753 
+[firstmate-herdr-fm-remote] ActiveState=active UnitFileState=enabled ActiveEnterTimestamp=Sun 2026-12-27 02:23:47 UTC MainPID=752 

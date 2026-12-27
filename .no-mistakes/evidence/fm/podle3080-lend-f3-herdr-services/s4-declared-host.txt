@@ -1,0 +1,79 @@
+### Host 'fmdeclared': NixOS declares both as system units (worker enabled; Herdr unit 'linked', pulled in by firstmate.target, program NOT exec'd). Account 'mate' has no wheel, only NOPASSWD systemctl start|restart|stop of the two units. Lingering off.
+lingering: no
+User mate may run the following commands on fmdeclared:
+    (ALL : ALL) NOPASSWD: /run/current-system/sw/bin/systemctl start firstmate-remote-job.service, /run/current-system/sw/bin/systemctl restart firstmate-remote-job.service, /run/current-system/sw/bin/systemctl stop firstmate-remote-job.service, /run/current-system/sw/bin/systemctl start firstmate-herdr-fm-remote.service, /run/current-system/sw/bin/systemctl restart firstmate-herdr-fm-remote.service, /run/current-system/sw/bin/systemctl stop firstmate-herdr-fm-remote.service
+sudo: a password is required
+
+$ cold boot, then check only
+mate logins since boot: 0
+[firstmate-remote-job] (systemctl) ActiveState=active UnitFileState=enabled MainPID=564 
+[firstmate-herdr-fm-remote] (systemctl) ActiveState=active UnitFileState=linked MainPID=563 
+    564       1 mate     Sun Dec 27 02:27:21 2026 /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh
+    573     563 mate     Sun Dec 27 02:27:21 2026 /run/current-system/sw/bin/herdr server --session fm-remote
+    704     564 mate     Sun Dec 27 02:27:21 2026 /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+    877     704 mate     Sun Dec 27 02:27:22 2026 /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+   1665     877 mate     Sun Dec 27 02:27:39 2026 /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+pid 564 0::/system.slice/firstmate-remote-job.service
+pid 573 0::/system.slice/firstmate-herdr-fm-remote.service
+pid 704 0::/system.slice/firstmate-remote-job.service
+pid 877 0::/system.slice/firstmate-remote-job.service
+boot_id 640c9c10-b215-42e1-b500-372aad3730f1 up 28.89s
+$ fm-on d fm-remote-doctor.sh
+check herdr=ok: /run/current-system/sw/bin/herdr
+check gui-session=skip: no Aqua login session applies on linux
+check lingering=skip: this host declares Firstmate's services as system units
+check remote-job-worker=ok: this host declares the system unit firstmate-remote-job.service
+check remote-job-worker-loaded=ok: the system unit firstmate-remote-job.service runs the worker (pid 704)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check launchagent=skip: launch agents apply only on darwin
+check launchagent-scope=skip: launch agents apply only on darwin
+check launchagent-loaded=skip: launch agents apply only on darwin
+check herdr-service=ok: this host declares the system unit firstmate-herdr-fm-remote.service
+check herdr-server=ok: session fm-remote is running
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+ok: remote second-mate readiness confirmed on this host
+
+### both units stopped
+$ fm-on d fm-remote-doctor.sh   # read-only
+check herdr=ok: /run/current-system/sw/bin/herdr
+check remote-job-worker=ok: this host declares the system unit firstmate-remote-job.service
+check remote-job-worker-loaded=fixable: the system unit firstmate-remote-job.service is not running the worker (inactive, result success)
+check remote-job-probe=fixable: the remote job worker has not reported a fresh probe
+check herdr-service=ok: this host declares the system unit firstmate-herdr-fm-remote.service
+check herdr-server=fixable: the herdr server for session fm-remote is not running
+error: this host is not ready for a remote second mate; unresolved: remote-job-worker-loaded remote-job-probe herdr-server
+after read-only check: inactive inactive 
+$ fm-on d fm-remote-doctor.sh --fix
+fix remote-job-worker=applied: installed or reloaded the system unit firstmate-remote-job.service
+fix herdr-service=applied: session fm-remote runs under the system unit firstmate-herdr-fm-remote.service
+check herdr=ok: /run/current-system/sw/bin/herdr
+check remote-job-worker=ok: this host declares the system unit firstmate-remote-job.service
+check remote-job-worker-loaded=ok: the system unit firstmate-remote-job.service runs the worker (pid 3326)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check herdr-service=ok: this host declares the system unit firstmate-herdr-fm-remote.service
+check herdr-server=ok: session fm-remote is running
+ok: remote second-mate readiness confirmed on this host
+[firstmate-remote-job] (systemctl) ActiveState=active UnitFileState=enabled MainPID=3260 
+[firstmate-herdr-fm-remote] (systemctl) ActiveState=active UnitFileState=linked MainPID=3641 
+   3260       1 mate     Sun Dec 27 02:27:50 2026 /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh
+   3326    3260 mate     Sun Dec 27 02:27:50 2026 /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+   3473    3326 mate     Sun Dec 27 02:27:51 2026 /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+   3653    3641 mate     Sun Dec 27 02:27:51 2026 /run/current-system/sw/bin/herdr server --session fm-remote
+pid 3260 0::/system.slice/firstmate-remote-job.service
+pid 3326 0::/system.slice/firstmate-remote-job.service
+pid 3473 0::/system.slice/firstmate-remote-job.service
+pid 3653 0::/system.slice/firstmate-herdr-fm-remote.service
+boot_id 640c9c10-b215-42e1-b500-372aad3730f1 up 47.23s
+    mate : PWD=~ ; USER=root ; COMMAND=/run/current-system/sw/bin/systemctl restart firstmate-remote-job.service
+    mate : PWD=~ ; USER=root ; COMMAND=/run/current-system/sw/bin/systemctl restart firstmate-herdr-fm-remote.service
+ls: cannot access '~/.config/systemd/user': No such file or directory
+
+$ --fix again on healthy wrapped units (MainPID is the wrapper, not herdr)
+ok: remote second-mate readiness confirmed on this host
+pids before: 3260 3326 3473 
+pids after:  3260 3326 3473 
+
+### worker unit stopped, then an ordinary command
+$ fm-on d fm-remote-job-reap-orphans.sh --help
+Usage: fm-remote-job-reap-orphans.sh [--dry-run]
+worker unit: active

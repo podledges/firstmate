@@ -1,0 +1,32 @@
+### 'fmdeclared': host NOT lent (the units' own ConditionPathExists refuses). Firstmate must say so at once and start nothing outside the units.
+-- Herdr unit stopped, worker still up: parent read
+$ fm-on d fm-remote-secondmate-control.sh capture mate
+error: the system unit firstmate-herdr-fm-remote.service did not start: it is inactive (result: success)
+rc=0
+system units: active inactive 
+  pid 6352 /system.slice/firstmate-remote-job.service
+$ fm-on d fm-remote-doctor.sh --fix
+fix herdr-service=failed: the system unit firstmate-herdr-fm-remote.service did not start: it is inactive (result: success)
+check herdr-service=ok: this host declares the system unit firstmate-herdr-fm-remote.service
+check herdr-server=fixable: the herdr server for session fm-remote is not running
+error: this host is not ready for a remote second mate; unresolved: herdr-server
+took 7s
+system units: active inactive 
+  pid 6352 /system.slice/firstmate-remote-job.service
+-- both units stopped: ordinary command
+$ fm-on d fm-remote-job-reap-orphans.sh --help
+error: the system unit firstmate-remote-job.service did not start: it is inactive (result: success)
+took 1s
+system units: inactive inactive 
+-- lent again
+$ fm-on d fm-remote-doctor.sh --fix
+fix remote-job-worker=applied: installed or reloaded the system unit firstmate-remote-job.service
+fix herdr-service=applied: session fm-remote runs under the system unit firstmate-herdr-fm-remote.service
+check herdr-service=ok: this host declares the system unit firstmate-herdr-fm-remote.service
+check herdr-server=ok: session fm-remote is running
+ok: remote second-mate readiness confirmed on this host
+system units: active active 
+  pid 11039 /system.slice/firstmate-remote-job.service
+  pid 11430 /system.slice/firstmate-herdr-fm-remote.service
+
+Note: the rc=0 on the capture above is the capture command's own "| head -c" pipeline (unchanged by this change); the refusal is the error line.

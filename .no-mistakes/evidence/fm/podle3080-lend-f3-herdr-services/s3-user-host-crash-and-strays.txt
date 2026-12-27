@@ -1,0 +1,52 @@
+### 'fmuser': Herdr unit STOPPED, then a parent read (runs as a worker job). The server must come back under its unit, not inside the worker's cgroup.
+herdr unit: inactive
+$ fm-on u fm-remote-secondmate-control.sh capture mate
+herdr unit: active
+pid 8584 [/bin/bash ~/firstmate/bin/fm-remote-job-worker.sh ] firstmate-remote-job.service
+pid 8651 [/bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve ] firstmate-remote-job.service
+pid 8797 [/bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve ] firstmate-remote-job.service
+pid 12835 [/run/current-system/sw/bin/herdr server --session fm-remote ] firstmate-herdr-fm-remote.service
+
+### Herdr server SIGKILLed, parent read inside the 10s RestartSec window
+herdr unit: activating
+$ fm-on u fm-remote-secondmate-control.sh capture mate
+herdr unit: active
+pid 8584 [/bin/bash ~/firstmate/bin/fm-remote-job-worker.sh ] firstmate-remote-job.service
+pid 8651 [/bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve ] firstmate-remote-job.service
+pid 8797 [/bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve ] firstmate-remote-job.service
+pid 14010 [/run/current-system/sw/bin/herdr server --session fm-remote ] firstmate-herdr-fm-remote.service
+
+### Strays (the old behaviour): both units stopped, worker and Herdr server started by hand with nohup
+pid 14345 [herdr server --session fm-remote ] session-35.scope
+pid 14346 [/bin/bash ~/firstmate/bin/fm-remote-job-worker.sh ] session-35.scope
+pid 14405 [/bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve ] session-35.scope
+pid 14497 [/bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve ] session-35.scope
+$ fm-on u fm-remote-doctor.sh
+check remote-job-worker=ok: the user unit firstmate-remote-job.service matches the Firstmate-owned contract
+check remote-job-worker-loaded=fixable: the worker (pid 14405) runs outside firstmate-remote-job.service, so it would not come back after a restart
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check herdr-service=ok: the user unit firstmate-herdr-fm-remote.service matches the Firstmate-owned contract
+check herdr-server=fixable: session fm-remote runs outside firstmate-herdr-fm-remote.service, so it would not come back after a restart
+action: remote-job-worker-loaded: rerun this command with --fix to move it into its service
+action: herdr-server: rerun this command with --fix so the service takes the session over (its current panes close and the parent firstmate relaunches its mates)
+error: this host is not ready for a remote second mate; unresolved: remote-job-worker-loaded herdr-server
+$ fm-on u fm-remote-doctor.sh --fix
+fix remote-job-worker=applied: installed or reloaded the user unit firstmate-remote-job.service
+fix herdr-service=applied: session fm-remote runs under the user unit firstmate-herdr-fm-remote.service
+check remote-job-worker=ok: the user unit firstmate-remote-job.service matches the Firstmate-owned contract
+check remote-job-worker-loaded=ok: the user unit firstmate-remote-job.service runs the worker (pid 16446)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check herdr-service=ok: the user unit firstmate-herdr-fm-remote.service matches the Firstmate-owned contract
+check herdr-server=ok: session fm-remote is running
+ok: remote second-mate readiness confirmed on this host
+pid 16379 [/bin/bash ~/firstmate/bin/fm-remote-job-worker.sh ] firstmate-remote-job.service
+pid 16446 [/bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve ] firstmate-remote-job.service
+pid 16592 [/bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve ] firstmate-remote-job.service
+pid 16860 [/run/current-system/sw/bin/herdr server --session fm-remote ] firstmate-herdr-fm-remote.service
+
+$ fm-on u fm-remote-doctor.sh --fix   # second run: healthy services must be left alone
+ok: remote second-mate readiness confirmed on this host
+pid 16379 [/bin/bash ~/firstmate/bin/fm-remote-job-worker.sh ] firstmate-remote-job.service
+pid 16446 [/bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve ] firstmate-remote-job.service
+pid 16592 [/bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve ] firstmate-remote-job.service
+pid 16860 [/run/current-system/sw/bin/herdr server --session fm-remote ] firstmate-herdr-fm-remote.service

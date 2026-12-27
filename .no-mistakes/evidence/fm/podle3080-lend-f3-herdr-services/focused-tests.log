@@ -1,0 +1,32 @@
+# bin/fm-test-run.sh focused runs (runner stand-ins; separate from the live VM evidence)
+ok - declared system units are restarted through sudo and left alone once healthy
+ok - an ordinary command brings a dead worker back through its unit
+ok - a refused sudo and a skipped unit are reported at once, with no fallback
+ok - a declared unit that wraps its program without exec owns it
+ok - a server that bound its socket through a symlinked path is still its unit's
+ok - a worker job starts the stopped Herdr unit and never a server of its own
+ok - a job from an isolated queue never reaches the account's services
+ok - a static system unit counts as starting at boot only when another unit pulls it in
+ok - a linked system unit counts as starting at boot only when another unit pulls it in
+ok - --fix removes the user units that declared system units replace
+ok - a replaced user unit is stopped even after its file is gone
+ok - without a user manager the files are removed, and a symlinked unit is left to a person
+ok - without lingering nothing is started, and the step to take is named
+ok - with lingering the units are written, enabled, started, and repaired
+ok - a symlinked user unit is left to a person on a host that declares none
+ok - a worker and a server started outside their services are moved into them
+ok - jobs are staged and run with ps and sleep from the operator PATH
+FM_TEST_END 2026-12-27T02:26:11Z tests/fm-remote-job-service.test.sh exit=0 duration_ms=77486 gate_skip=false
+exit 0
+# first run, before the socket-path test repair, plus the other suites
+FM_TEST_END 2026-12-27T02:22:57Z tests/fm-remote-job-orphan-reap.test.sh exit=0 duration_ms=4058 gate_skip=false
+FM_TEST_END 2026-12-27T02:23:13Z tests/fm-remote-doctor.test.sh exit=0 duration_ms=20258 gate_skip=false
+not ok - doctor --fix
+FM_TEST_END 2026-12-27T02:23:23Z tests/fm-remote-job-service.test.sh exit=1 duration_ms=29782 gate_skip=false
+FM_TEST_END 2026-12-27T02:25:09Z tests/fm-remote-job.test.sh exit=0 duration_ms=136267 gate_skip=false
+FM_TEST_END 2026-12-27T02:26:09Z tests/fm-remote-job-launchagent.test.sh exit=0 duration_ms=59694 gate_skip=false
+FM_TEST_END 2026-12-27T02:29:12Z tests/fm-backend-herdr.test.sh exit=0 duration_ms=34201 gate_skip=false
+FM_TEST_END 2026-12-27T02:29:31Z tests/fm-on.test.sh exit=0 duration_ms=18788 gate_skip=false
+FM_TEST_END 2026-12-27T02:32:19Z tests/fm-remote-reply.test.sh exit=0 duration_ms=186328 gate_skip=false
+not ok - tests/fm-remote-secondmate-lifecycle-e2e.test.sh exceeded the per-script bound of 420s and was terminated
+FM_TEST_END 2026-12-27T02:36:12Z tests/fm-remote-secondmate-lifecycle-e2e.test.sh exit=124 duration_ms=420022 gate_skip=false

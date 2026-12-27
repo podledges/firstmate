@@ -1,0 +1,29 @@
+### 'fmdeclared': old enabled Firstmate user units left beside the declared system units
+user unit firstmate-remote-job: enabled=enabled active=inactive
+user unit firstmate-herdr-fm-remote: enabled=enabled active=activating
+user unit files: ~/.config/systemd/user/firstmate-herdr-fm-remote.service ~/.config/systemd/user/firstmate-remote-job.service 
+$ fm-on d fm-remote-doctor.sh
+check remote-job-worker=fixable: the user unit firstmate-remote-job.service would start beside the system unit this host declares
+check remote-job-worker-loaded=ok: the system unit firstmate-remote-job.service runs the worker (pid 11105)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check herdr-service=fixable: the user unit firstmate-herdr-fm-remote.service would start beside the system unit this host declares
+check herdr-server=ok: session fm-remote is running
+action: remote-job-worker: rerun this command with --fix to disable, stop, and remove the user unit
+action: herdr-service: rerun this command with --fix to disable, stop, and remove the user unit
+error: this host is not ready for a remote second mate; unresolved: remote-job-worker herdr-service
+$ fm-on d fm-remote-doctor.sh --fix
+fix remote-job-worker=applied: removed the user unit firstmate-remote-job.service that the system unit replaces
+fix herdr-service=applied: removed the user unit firstmate-herdr-fm-remote.service that the system unit replaces
+fix herdr-service=applied: session fm-remote runs under the system unit firstmate-herdr-fm-remote.service
+check remote-job-worker=ok: this host declares the system unit firstmate-remote-job.service
+check remote-job-worker-loaded=ok: the system unit firstmate-remote-job.service runs the worker (pid 11105)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check herdr-service=ok: this host declares the system unit firstmate-herdr-fm-remote.service
+check herdr-server=ok: session fm-remote is running
+ok: remote second-mate readiness confirmed on this host
+user unit firstmate-remote-job: enabled=not-found active=inactive
+user unit firstmate-herdr-fm-remote: enabled=not-found active=inactive
+user unit files: 
+system units: active active 
+  pid 11039 /system.slice/firstmate-remote-job.service
+  pid 11430 /system.slice/firstmate-herdr-fm-remote.service

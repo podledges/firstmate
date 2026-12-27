@@ -1,0 +1,70 @@
+### Host: NixOS VM 'fmuser' (no declared units). Primary side: real bin/fm-on.sh over real ssh.
+
+$ fm-on u fm-remote-doctor.sh   # lingering OFF
+check herdr=ok: /run/current-system/sw/bin/herdr
+check lingering=human: lingering is off for mate, so its services would stop at logout and not start at boot
+check remote-job-worker=human: the user unit firstmate-remote-job.service cannot be repaired for this account
+check remote-job-worker-loaded=human: firstmate-remote-job.service does not run the worker
+check remote-job-probe=human: no current remote job worker is answering and its service cannot be repaired
+check herdr-service=human: the user unit firstmate-herdr-fm-remote.service cannot be repaired for this account
+check herdr-server=human: the herdr server for session fm-remote is not running and its service cannot be repaired
+action: lingering: run 'sudo loginctl enable-linger mate' on that host, or declare firstmate-remote-job.service and firstmate-herdr-fm-remote.service there as system units that run as mate
+error: this host is not ready for a remote second mate; unresolved: lingering remote-job-worker remote-job-worker-loaded remote-job-probe herdr-service herdr-server
+
+$ fm-on u <ordinary command>   # lingering OFF
+error: lingering is off for mate, so its services would stop at logout and not start at boot; run 'sudo loginctl enable-linger mate' on that host, or declare firstmate-remote-job.service and firstmate-herdr-fm-remote.service there as system units that run as mate
+rc=64
+processes started by the refused attempts:
+  none (only the pgrep command itself matched)
+
+$ sudo loginctl enable-linger mate
+$ fm-on u fm-remote-doctor.sh --fix
+mode=fix
+path=~/firstmate/bin:~/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin
+entrypoint=yes
+platform=linux
+fix remote-job-worker=applied: installed or reloaded the user unit firstmate-remote-job.service
+fix herdr-service=applied: session fm-remote runs under the user unit firstmate-herdr-fm-remote.service
+required git=/run/current-system/sw/bin/git
+required jq=/run/current-system/sw/bin/jq
+required herdr=/run/current-system/sw/bin/herdr
+required tasks-axi=~/.local/bin/tasks-axi
+required treehouse=~/.local/bin/treehouse
+required harness=claude:~/.local/bin/claude
+optional tmux=absent
+optional no-mistakes=absent
+optional gh=absent
+check herdr=ok: /run/current-system/sw/bin/herdr
+check gui-session=skip: no Aqua login session applies on linux
+check lingering=ok: this account's services start at boot and outlive its logins
+check remote-job-worker=ok: the user unit firstmate-remote-job.service matches the Firstmate-owned contract
+check remote-job-worker-loaded=ok: the user unit firstmate-remote-job.service runs the worker (pid 1583)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check launchagent=skip: launch agents apply only on darwin
+check launchagent-scope=skip: launch agents apply only on darwin
+check launchagent-loaded=skip: launch agents apply only on darwin
+check herdr-service=ok: the user unit firstmate-herdr-fm-remote.service matches the Firstmate-owned contract
+check herdr-server=ok: session fm-remote is running
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+ok: remote second-mate readiness confirmed on this host
+rc=0
+
+--- host view ---
+[firstmate-remote-job] (systemctl --user) ActiveState=active UnitFileState=enabled MainPID=1516 
+[firstmate-herdr-fm-remote] (systemctl --user) ActiveState=active UnitFileState=enabled MainPID=1918 
+   1516     921 mate     Sun Dec 27 02:23:03 2026 /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh
+   1583    1516 mate     Sun Dec 27 02:23:04 2026 /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+   1729    1583 mate     Sun Dec 27 02:23:04 2026 /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+   1918     921 mate     Sun Dec 27 02:23:05 2026 /run/current-system/sw/bin/herdr server --session fm-remote
+pid 1516 0::/user.slice/user-1000.slice/user@1000.service/app.slice/firstmate-remote-job.service
+pid 1583 0::/user.slice/user-1000.slice/user@1000.service/app.slice/firstmate-remote-job.service
+pid 1729 0::/user.slice/user-1000.slice/user@1000.service/app.slice/firstmate-remote-job.service
+pid 1918 0::/user.slice/user-1000.slice/user@1000.service/app.slice/firstmate-herdr-fm-remote.service
+boot_id 0bf3c630-8ad3-47f6-beba-f2812d8041ff up 63.04s
+
+$ fm-on u fm-remote-job-reap-orphans.sh --help  (runs through the worker service)
+Usage: fm-remote-job-reap-orphans.sh [--dry-run]
+
+Stop every remote job worker whose Firstmate code root has been pruned. A
+worker whose root still exists - the account's LaunchAgent worker, a live
+rc=0

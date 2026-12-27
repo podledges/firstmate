@@ -1,0 +1,24 @@
+### 'fmuser': crash recovery by systemd alone
+before:
+  firstmate-remote-job: ActiveState=active MainPID=16379 NRestarts=0 
+  firstmate-herdr-fm-remote: ActiveState=active MainPID=16860 NRestarts=0 
+14s after SIGKILL of both main processes, no Firstmate command run:
+  firstmate-remote-job: ActiveState=active MainPID=26575 NRestarts=1 
+  firstmate-herdr-fm-remote: ActiveState=active MainPID=26574 NRestarts=1 
+$ fm-on u fm-remote-doctor.sh
+check remote-job-worker=ok: the user unit firstmate-remote-job.service matches the Firstmate-owned contract
+check remote-job-worker-loaded=ok: the user unit firstmate-remote-job.service runs the worker (pid 26633)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check herdr-service=ok: the user unit firstmate-herdr-fm-remote.service matches the Firstmate-owned contract
+check herdr-server=ok: session fm-remote is running
+ok: remote second-mate readiness confirmed on this host
+
+### a real Herdr pane opened in the service-run fm-remote server (what a lent worker gets)
+$ herdr --session fm-remote workspace create ; pane run 'command -v claude herdr git tasks-axi; cat /proc/self/cgroup' ; pane read
+$ herdr --session fm-remote workspace create; herdr pane run w2:p1 '{ command -v claude herdr git tasks-axi; cat /proc/self/cgroup; } > ~/pane.out'
+pane run rc=0
+~/.local/bin/claude
+/run/current-system/sw/bin/herdr
+/run/current-system/sw/bin/git
+~/.local/bin/tasks-axi
+0::/user.slice/user-1000.slice/user@1000.service/app.slice/firstmate-herdr-fm-remote.service
