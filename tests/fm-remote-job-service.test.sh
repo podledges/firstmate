@@ -218,7 +218,7 @@ assert_contains "$OUT" "fix remote-job-worker=applied: installed or reloaded the
 assert_contains "$OUT" "check remote-job-worker-loaded=ok: the system unit $JOB runs the worker" "the worker is not the unit's"
 assert_grep "sudo systemctl restart $JOB" "$LOG" "the worker unit was not restarted through sudo -n"
 assert_grep "sudo systemctl restart $HERDR" "$LOG" "the Herdr unit was not restarted through sudo -n"
-assert_no_grep '^user ' "$LOG" "user units were touched on a host that declares system units"
+! grep -q '^user ' "$LOG" || fail "user units were touched on a host that declares system units: $(cat "$LOG")"
 assert_absent "$UNITS" "user units were written on a host that declares system units"
 : > "$LOG"
 doctor 0 --fix
@@ -369,7 +369,7 @@ assert_account_units_serve() { # <what is declared>
 
   assert_no_grep "$JOB" "$LOG" "$1: the default worker unit was touched"
   assert_no_grep "$HERDR" "$LOG" "$1: the default Herdr unit was touched"
-  assert_no_grep '^user ' "$LOG" "$1: user units were touched"
+  ! grep -q '^user ' "$LOG" || fail "$1: user units were touched: $(cat "$LOG")"
   assert_absent "$UNITS" "$1: user units were written"
 }
 
