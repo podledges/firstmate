@@ -201,7 +201,7 @@ herdr_server_owned() {
   herdr_server_running || return 1
   if [ "$PLATFORM" != darwin ]; then
     [ "$HERDR_SCOPE" != detached ] || return 0
-    fm_remote_service_load "$HERDR_SCOPE" "$FM_REMOTE_HERDR_UNIT"
+    fm_remote_service_load "$HERDR_SCOPE" "$HERDR_UNIT"
     herdr_service_owns_server
     return
   fi
@@ -401,13 +401,15 @@ service_blocked() { # <scope> <unit>
   SERVICE_BLOCK="close the lingering gap first"
   [ -z "$SERVICE_GAP" ] || return 0
   path=$(fm_remote_service_unit_path "${HOME:-}" "$2")
-  SERVICE_BLOCK="remove the symlink $path where it is managed, or declare $2 as a system unit"
+  SERVICE_BLOCK="remove the symlink $path where it is managed, or declare $(fm_remote_service_account_unit "$2") as a system unit"
   [ -L "$path" ]
 }
 
 check_lingering() {
   JOB_SCOPE=detached
+  JOB_UNIT=$FM_REMOTE_JOB_UNIT
   HERDR_SCOPE=detached
+  HERDR_UNIT=$FM_REMOTE_HERDR_UNIT
   SERVICE_GAP=
   if [ "$PLATFORM" = darwin ]; then
     record lingering "skip: systemd services do not apply on darwin"
@@ -415,8 +417,10 @@ check_lingering() {
   fi
   fm_remote_service_select "${HOME:-}" "$FM_REMOTE_JOB_UNIT"
   JOB_SCOPE=$FM_REMOTE_SERVICE_SCOPE
+  JOB_UNIT=$FM_REMOTE_SERVICE_UNIT
   fm_remote_service_select "${HOME:-}" "$FM_REMOTE_HERDR_UNIT"
   HERDR_SCOPE=$FM_REMOTE_SERVICE_SCOPE
+  HERDR_UNIT=$FM_REMOTE_SERVICE_UNIT
   case "$JOB_SCOPE:$HERDR_SCOPE" in
     *user*) ;;
     detached:*) record lingering "skip: an isolated job queue is not run by a service"; return 0 ;;
@@ -430,8 +434,8 @@ check_lingering() {
   record lingering "ok: this account's services start at boot and outlive its logins"
 }
 
-# A host that declares a system unit may still hold the user unit of the same
-# name, which would start beside it at boot.
+# A host that declares a system unit may still hold the user unit Firstmate wrote
+# for that service, which would start beside it at boot.
 user_unit_remains() { # <unit>
   local path
   path=$(fm_remote_service_unit_path "${HOME:-}" "$1")
@@ -443,17 +447,18 @@ user_unit_remains() { # <unit>
 }
 
 # Record whether a unit is the right one and starts at boot. <text> is the unit
-# file Firstmate would write, and is empty when it cannot be written.
-check_service_unit() { # <check> <scope> <unit> <text>
-  local check=$1 scope=$2 unit=$3 text=$4 path replaced=0
-  path=$(fm_remote_service_unit_path "${HOME:-}" "$unit")
-  [ "$scope" != system ] || ! user_unit_remains "$unit" || replaced=1
+# file Firstmate would write, and is empty when it cannot be written; <user-unit>
+# is the name it would write it under.
+check_service_unit() { # <check> <scope> <unit> <user-unit> <text>
+  local check=$1 scope=$2 unit=$3 user_unit=$4 text=$5 path replaced=0
+  path=$(fm_remote_service_unit_path "${HOME:-}" "$user_unit")
+  [ "$scope" != system ] || ! user_unit_remains "$user_unit" || replaced=1
   fm_remote_service_load "$scope" "$unit"
   if [ "$replaced" -eq 1 ] && [ -L "$path" ]; then
     record "$check" "human: the symlinked user unit file $path would start beside the system unit $unit" \
-      "run 'systemctl --user disable --now $unit' on that host, then remove that symlink where it is managed"
+      "run 'systemctl --user disable --now $user_unit' on that host, then remove that symlink where it is managed"
   elif [ "$replaced" -eq 1 ]; then
-    record "$check" "fixable: the user unit $unit would start beside the system unit this host declares" \
+    record "$check" "fixable: the user unit $user_unit would start beside the system unit $unit this host declares" \
       "rerun this command with --fix to disable, stop, and remove the user unit"
   elif [ "$scope" = system ]; then
     if [ "$FM_REMOTE_SERVICE_LOAD" != loaded ]; then
@@ -483,20 +488,20 @@ check_service_unit() { # <check> <scope> <unit> <text>
 
 check_remote_job_service() {
   local pid
-  check_service_unit remote-job-worker "$JOB_SCOPE" "$FM_REMOTE_JOB_UNIT" \
+  check_service_unit remote-job-worker "$JOB_SCOPE" "$JOB_UNIT" "$FM_REMOTE_JOB_UNIT" \
     "$(fm_remote_job_render_unit "$FM_ROOT" || true)"
   pid=
   ! remote_job_existing_state || pid=$(cat "$FM_REMOTE_JOB_STATE/worker.pid" 2>/dev/null || true)
   case "$pid" in ''|*[!0-9]*) pid= ;; *) kill -0 "$pid" 2>/dev/null || pid= ;; esac
   if [ -n "$pid" ] && fm_remote_service_tracks "$pid"; then
-    record remote-job-worker-loaded "ok: the $JOB_SCOPE unit $FM_REMOTE_JOB_UNIT runs the worker (pid $pid)"
-  elif service_blocked "$JOB_SCOPE" "$FM_REMOTE_JOB_UNIT"; then
-    record remote-job-worker-loaded "human: $FM_REMOTE_JOB_UNIT does not run the worker" "$SERVICE_BLOCK"
+    record remote-job-worker-loaded "ok: the $JOB_SCOPE unit $JOB_UNIT runs the worker (pid $pid)"
+  elif service_blocked "$JOB_SCOPE" "$JOB_UNIT"; then
+    record remote-job-worker-loaded "human: $JOB_UNIT does not run the worker" "$SERVICE_BLOCK"
   elif [ -n "$pid" ]; then
-    record remote-job-worker-loaded "fixable: the worker (pid $pid) runs outside $FM_REMOTE_JOB_UNIT, so it would not come back after a restart" \
+    record remote-job-worker-loaded "fixable: the worker (pid $pid) runs outside $JOB_UNIT, so it would not come back after a restart" \
       "rerun this command with --fix to move it into its service"
   else
-    record remote-job-worker-loaded "fixable: the $JOB_SCOPE unit $FM_REMOTE_JOB_UNIT is not running the worker (${FM_REMOTE_SERVICE_ACTIVE:-unknown}, result ${FM_REMOTE_SERVICE_RESULT:-unknown})" \
+    record remote-job-worker-loaded "fixable: the $JOB_SCOPE unit $JOB_UNIT is not running the worker (${FM_REMOTE_SERVICE_ACTIVE:-unknown}, result ${FM_REMOTE_SERVICE_RESULT:-unknown})" \
       "rerun this command with --fix to start it"
   fi
 }
@@ -515,7 +520,7 @@ check_herdr_service() {
     record herdr-service "skip: no systemd service applies here"
     return 0
   fi
-  check_service_unit herdr-service "$HERDR_SCOPE" "$FM_REMOTE_HERDR_UNIT" "$(render_herdr_unit || true)"
+  check_service_unit herdr-service "$HERDR_SCOPE" "$HERDR_UNIT" "$FM_REMOTE_HERDR_UNIT" "$(render_herdr_unit || true)"
 }
 
 check_remote_job_worker() {
@@ -563,7 +568,7 @@ check_remote_job_worker() {
       record remote-job-worker-loaded "skip: Aqua launch agents do not apply on $PLATFORM"
     fi
   fi
-  if ! remote_job_identity_ok && service_blocked "$JOB_SCOPE" "$FM_REMOTE_JOB_UNIT"; then
+  if ! remote_job_identity_ok && service_blocked "$JOB_SCOPE" "$JOB_UNIT"; then
     record remote-job-probe "human: no current remote job worker is answering and its service cannot be repaired" \
       "$SERVICE_BLOCK"
   elif ! remote_job_probe_ok; then
@@ -728,7 +733,7 @@ remove_replaced_user_unit() { # <check-to-report-under> <unit>
 fix_remote_job_worker() {
   local what=$FM_REMOTE_JOB_LABEL
   [ "$JOB_SCOPE" != system ] || remove_replaced_user_unit remote-job-worker "$FM_REMOTE_JOB_UNIT" || return 1
-  [ "$JOB_SCOPE" = detached ] || what="the $JOB_SCOPE unit $FM_REMOTE_JOB_UNIT"
+  [ "$JOB_SCOPE" = detached ] || what="the $JOB_SCOPE unit $JOB_UNIT"
   if fm_remote_job_ensure_worker "$FM_ROOT" "${HOME:-}" service; then
     [ "$FM_REMOTE_JOB_REPAIRED" -eq 0 ] || fix_report remote-job-worker applied "installed or reloaded $what"
     return 0
@@ -844,11 +849,11 @@ check_herdr_server() {
     if [ "$PLATFORM" != darwin ]; then
       if herdr_server_owned; then
         record herdr-server "ok: session $HERDR_SESSION_NAME is running"
-      elif service_blocked "$HERDR_SCOPE" "$FM_REMOTE_HERDR_UNIT"; then
-        record herdr-server "human: session $HERDR_SESSION_NAME runs outside $FM_REMOTE_HERDR_UNIT, so it would not come back after a restart" \
+      elif service_blocked "$HERDR_SCOPE" "$HERDR_UNIT"; then
+        record herdr-server "human: session $HERDR_SESSION_NAME runs outside $HERDR_UNIT, so it would not come back after a restart" \
           "$SERVICE_BLOCK"
       else
-        record herdr-server "fixable: session $HERDR_SESSION_NAME runs outside $FM_REMOTE_HERDR_UNIT, so it would not come back after a restart" \
+        record herdr-server "fixable: session $HERDR_SESSION_NAME runs outside $HERDR_UNIT, so it would not come back after a restart" \
           "rerun this command with --fix so the service takes the session over (its current panes close and the parent firstmate relaunches its mates)"
       fi
       return 0
@@ -879,7 +884,7 @@ check_herdr_server() {
       "close the login-session gap first; a server started over SSH would not belong to an Aqua session"
     return 0
   fi
-  if service_blocked "$HERDR_SCOPE" "$FM_REMOTE_HERDR_UNIT"; then
+  if service_blocked "$HERDR_SCOPE" "$HERDR_UNIT"; then
     record herdr-server "human: the herdr server for session $HERDR_SESSION_NAME is not running and its service cannot be repaired" \
       "$SERVICE_BLOCK"
     return 0
@@ -1003,7 +1008,7 @@ fix_herdr_service() {
   [ "$HERDR_SCOPE" != system ] || remove_replaced_user_unit herdr-service "$FM_REMOTE_HERDR_UNIT" || return 1
   if [ "$HERDR_SCOPE" = user ]; then
     text=$(render_herdr_unit) || return 1
-    if ! fm_remote_service_install "${HOME:-}" "$FM_REMOTE_HERDR_UNIT" "$text"; then
+    if ! fm_remote_service_install "${HOME:-}" "$HERDR_UNIT" "$text"; then
       fix_report herdr-service failed "$FM_REMOTE_JOB_ERROR"
       return 1
     fi
@@ -1016,20 +1021,20 @@ fix_herdr_service() {
         sleep 0.5
       done
       if herdr_server_running; then
-        fix_report herdr-service failed "the server that holds session $HERDR_SESSION_NAME outside $FM_REMOTE_HERDR_UNIT did not stop within 10s"
+        fix_report herdr-service failed "the server that holds session $HERDR_SESSION_NAME outside $HERDR_UNIT did not stop within 10s"
         return 1
       fi
     fi
-    if ! fm_remote_service_restart "$HERDR_SCOPE" "$FM_REMOTE_HERDR_UNIT"; then
+    if ! fm_remote_service_restart "$HERDR_SCOPE" "$HERDR_UNIT"; then
       fix_report herdr-service failed "$FM_REMOTE_JOB_ERROR"
       return 1
     fi
     if ! wait_for_herdr_server; then
-      fix_report herdr-service failed "session $HERDR_SESSION_NAME did not come up within 10s: $(fm_remote_service_describe "$HERDR_SCOPE" "$FM_REMOTE_HERDR_UNIT")"
+      fix_report herdr-service failed "session $HERDR_SESSION_NAME did not come up within 10s: $(fm_remote_service_describe "$HERDR_SCOPE" "$HERDR_UNIT")"
       return 1
     fi
   fi
-  fix_report herdr-service applied "session $HERDR_SESSION_NAME runs under the $HERDR_SCOPE unit $FM_REMOTE_HERDR_UNIT"
+  fix_report herdr-service applied "session $HERDR_SESSION_NAME runs under the $HERDR_SCOPE unit $HERDR_UNIT"
 }
 
 start_herdr_server() {

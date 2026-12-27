@@ -1672,7 +1672,7 @@ fm_backend_herdr_service_start() (
     printf 'error: %s; %s\n' "$FM_REMOTE_SERVICE_GAP" "$FM_REMOTE_SERVICE_GAP_ACTION" >&2
     exit 1
   fi
-  fm_remote_service_restart "$FM_REMOTE_SERVICE_SCOPE" "$FM_REMOTE_HERDR_UNIT" start || {
+  fm_remote_service_restart "$FM_REMOTE_SERVICE_SCOPE" "$FM_REMOTE_SERVICE_UNIT" start || {
     printf 'error: %s\n' "$FM_REMOTE_JOB_ERROR" >&2
     exit 1
   }
