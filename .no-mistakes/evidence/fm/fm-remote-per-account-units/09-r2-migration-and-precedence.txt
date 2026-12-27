@@ -1,0 +1,154 @@
+# lend-mig: lingering user units -> host declares per-account system units. Then lend with both unit forms. Target 47c70cea, same VM.
+
+=== 1. no declared units for lend-mig: user units under plain names ===
+$ fm-on.sh lend-mig fm-remote-doctor.sh --fix
+mode=fix
+path=~/firstmate/bin:~/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin
+entrypoint=yes
+platform=linux
+fix remote-job-worker=applied: installed or reloaded the user unit firstmate-remote-job.service
+fix herdr-service=applied: session fm-remote runs under the user unit firstmate-herdr-fm-remote.service
+required git=~/.local/bin/git
+required jq=/run/current-system/sw/bin/jq
+required herdr=/run/current-system/sw/bin/herdr
+required tasks-axi=/run/current-system/sw/bin/tasks-axi
+required treehouse=/run/current-system/sw/bin/treehouse
+required harness=claude:/run/current-system/sw/bin/claude
+optional tmux=absent
+optional no-mistakes=absent
+optional gh=absent
+check herdr=ok: /run/current-system/sw/bin/herdr
+check gui-session=skip: no Aqua login session applies on linux
+check lingering=ok: this account's services start at boot and outlive its logins
+check remote-job-worker=ok: the user unit firstmate-remote-job.service matches the Firstmate-owned contract
+check remote-job-worker-loaded=ok: the user unit firstmate-remote-job.service runs the worker (pid 11665)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check launchagent=skip: launch agents apply only on darwin
+check launchagent-scope=skip: launch agents apply only on darwin
+check launchagent-loaded=skip: launch agents apply only on darwin
+check herdr-service=ok: the user unit firstmate-herdr-fm-remote.service matches the Firstmate-owned contract
+check herdr-server=ok: session fm-remote is running
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+ok: remote second-mate readiness confirmed on this host
+[exit 0]
+default.target.wants
+firstmate-herdr-fm-remote.service
+firstmate-remote-job.service
+0::/user.slice/user-1002.slice/user@1002.service/app.slice/firstmate-remote-job.service              /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+0::/user.slice/user-1002.slice/user@1002.service/app.slice/firstmate-remote-job.service              /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+0::/user.slice/user-1002.slice/user@1002.service/app.slice/firstmate-herdr-fm-remote.service         /run/current-system/sw/bin/herdr server --session fm-remote
+
+=== 2. host now declares per-account system units (switch-to-configuration test) ===
+switch rc=1
+Error: Failed to get GID for lend-bad
+firstmate-herdr-fm-remote-lend-mig.service loaded inactive dead firstmate-herdr-fm-remote-lend-mig.service
+firstmate-remote-job-lend-mig.service      loaded inactive dead firstmate-remote-job-lend-mig.service
+$ fm-on.sh lend-mig fm-remote-doctor.sh
+mode=check
+path=~/firstmate/bin:~/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin
+entrypoint=yes
+platform=linux
+required git=~/.local/bin/git
+required jq=/run/current-system/sw/bin/jq
+required herdr=/run/current-system/sw/bin/herdr
+required tasks-axi=/run/current-system/sw/bin/tasks-axi
+required treehouse=/run/current-system/sw/bin/treehouse
+required harness=claude:/run/current-system/sw/bin/claude
+optional tmux=absent
+optional no-mistakes=absent
+optional gh=absent
+check herdr=ok: /run/current-system/sw/bin/herdr
+check gui-session=skip: no Aqua login session applies on linux
+check lingering=skip: this host declares Firstmate's services as system units
+check remote-job-worker=fixable: the user unit firstmate-remote-job.service would start beside the system unit firstmate-remote-job-lend-mig.service this host declares
+check remote-job-worker-loaded=fixable: the worker (pid 11665) runs outside firstmate-remote-job-lend-mig.service, so it would not come back after a restart
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check launchagent=skip: launch agents apply only on darwin
+check launchagent-scope=skip: launch agents apply only on darwin
+check launchagent-loaded=skip: launch agents apply only on darwin
+check herdr-service=fixable: the user unit firstmate-herdr-fm-remote.service would start beside the system unit firstmate-herdr-fm-remote-lend-mig.service this host declares
+check herdr-server=fixable: session fm-remote runs outside firstmate-herdr-fm-remote-lend-mig.service, so it would not come back after a restart
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+action: remote-job-worker: rerun this command with --fix to disable, stop, and remove the user unit
+action: remote-job-worker-loaded: rerun this command with --fix to move it into its service
+action: herdr-service: rerun this command with --fix to disable, stop, and remove the user unit
+action: herdr-server: rerun this command with --fix so the service takes the session over (its current panes close and the parent firstmate relaunches its mates)
+error: this host is not ready for a remote second mate; unresolved: remote-job-worker remote-job-worker-loaded herdr-service herdr-server
+[exit 1]
+
+=== 3. --fix ===
+$ fm-on.sh lend-mig fm-remote-doctor.sh --fix
+mode=fix
+path=~/firstmate/bin:~/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin
+entrypoint=yes
+platform=linux
+fix remote-job-worker=applied: removed the user unit firstmate-remote-job.service that the system unit replaces
+fix remote-job-worker=applied: installed or reloaded the system unit firstmate-remote-job-lend-mig.service
+fix herdr-service=applied: removed the user unit firstmate-herdr-fm-remote.service that the system unit replaces
+fix herdr-service=applied: session fm-remote runs under the system unit firstmate-herdr-fm-remote-lend-mig.service
+required git=~/.local/bin/git
+required jq=/run/current-system/sw/bin/jq
+required herdr=/run/current-system/sw/bin/herdr
+required tasks-axi=/run/current-system/sw/bin/tasks-axi
+required treehouse=/run/current-system/sw/bin/treehouse
+required harness=claude:/run/current-system/sw/bin/claude
+optional tmux=absent
+optional no-mistakes=absent
+optional gh=absent
+check herdr=ok: /run/current-system/sw/bin/herdr
+check gui-session=skip: no Aqua login session applies on linux
+check lingering=skip: this host declares Firstmate's services as system units
+check remote-job-worker=ok: this host declares the system unit firstmate-remote-job-lend-mig.service
+check remote-job-worker-loaded=ok: the system unit firstmate-remote-job-lend-mig.service runs the worker (pid 17340)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check launchagent=skip: launch agents apply only on darwin
+check launchagent-scope=skip: launch agents apply only on darwin
+check launchagent-loaded=skip: launch agents apply only on darwin
+check herdr-service=ok: this host declares the system unit firstmate-herdr-fm-remote-lend-mig.service
+check herdr-server=ok: session fm-remote is running
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+ok: remote second-mate readiness confirmed on this host
+[exit 0]
+0::/system.slice/firstmate-remote-job-lend-mig.service                                               /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+0::/system.slice/firstmate-remote-job-lend-mig.service                                               /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+0::/system.slice/firstmate-herdr-fm-remote-lend-mig.service                                          /nix/store/n4fsjxkynb3r11yypfmz5hwnrhfqgrf2-herdr-0.8.2/bin/herdr server --session fm-remote
+
+=== PRECEDENCE: lend now has plain AND per-account units, both User=lend ===
+firstmate-remote-job User=lend active enabled
+firstmate-herdr-fm-remote User=lend active enabled
+firstmate-remote-job-lend User=lend inactive enabled
+firstmate-herdr-fm-remote-lend User=lend inactive enabled
+$ fm-on.sh lend fm-remote-doctor.sh --fix
+mode=fix
+path=~/firstmate/bin:~/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin
+entrypoint=yes
+platform=linux
+fix remote-job-worker=applied: installed or reloaded the system unit firstmate-remote-job-lend.service
+fix herdr-service=applied: session fm-remote runs under the system unit firstmate-herdr-fm-remote-lend.service
+required git=~/.local/bin/git
+required jq=/run/current-system/sw/bin/jq
+required herdr=/run/current-system/sw/bin/herdr
+required tasks-axi=/run/current-system/sw/bin/tasks-axi
+required treehouse=/run/current-system/sw/bin/treehouse
+required harness=claude:/run/current-system/sw/bin/claude
+optional tmux=absent
+optional no-mistakes=absent
+optional gh=absent
+check herdr=ok: /run/current-system/sw/bin/herdr
+check gui-session=skip: no Aqua login session applies on linux
+check lingering=skip: this host declares Firstmate's services as system units
+check remote-job-worker=ok: this host declares the system unit firstmate-remote-job-lend.service
+check remote-job-worker-loaded=ok: the system unit firstmate-remote-job-lend.service runs the worker (pid 20554)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check launchagent=skip: launch agents apply only on darwin
+check launchagent-scope=skip: launch agents apply only on darwin
+check launchagent-loaded=skip: launch agents apply only on darwin
+check herdr-service=ok: this host declares the system unit firstmate-herdr-fm-remote-lend.service
+check herdr-server=ok: session fm-remote is running
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+ok: remote second-mate readiness confirmed on this host
+[exit 0]
+firstmate-remote-job inactive
+firstmate-herdr-fm-remote inactive
+firstmate-remote-job-lend active
+firstmate-herdr-fm-remote-lend active

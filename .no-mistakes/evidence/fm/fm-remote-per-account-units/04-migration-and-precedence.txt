@@ -1,0 +1,106 @@
+# lend-mig: user units -> per-account system units; then plain vs per-account precedence on lend. NixOS VM, target 1e096494.
+
+=== 1. no declared units yet, lingering on: user units under plain names ===
+$ fm-on.sh m-lend-mig fm-remote-doctor.sh --fix
+mode=fix
+fix remote-job-worker=applied: installed or reloaded the user unit firstmate-remote-job.service
+fix herdr-service=applied: session fm-remote runs under the user unit firstmate-herdr-fm-remote.service
+required git=~/.local/bin/git
+required harness=claude:/run/current-system/sw/bin/claude
+check herdr=ok: /run/current-system/sw/bin/herdr
+check lingering=ok: this account's services start at boot and outlive its logins
+check remote-job-worker=ok: the user unit firstmate-remote-job.service matches the Firstmate-owned contract
+check remote-job-worker-loaded=ok: the user unit firstmate-remote-job.service runs the worker (pid 50112)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check herdr-service=ok: the user unit firstmate-herdr-fm-remote.service matches the Firstmate-owned contract
+check herdr-server=ok: session fm-remote is running
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+[exit 0]
+~/.config/systemd/user:
+default.target.wants
+firstmate-herdr-fm-remote.service
+firstmate-remote-job.service
+
+~/.config/systemd/user/default.target.wants:
+firstmate-herdr-fm-remote.service
+firstmate-remote-job.service
+lend-mig     0::/user.slice/user-2005.slice/user@2005.service/app.slice/firstmate-remote-job.service                        /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh
+lend-mig     0::/user.slice/user-2005.slice/user@2005.service/app.slice/firstmate-remote-job.service                        /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+lend-mig     0::/user.slice/user-2005.slice/user@2005.service/app.slice/firstmate-remote-job.service                        /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+lend-mig     0::/user.slice/user-2005.slice/user@2005.service/app.slice/firstmate-herdr-fm-remote.service                   /run/current-system/sw/bin/herdr server --session fm-remote
+=== 2. host now declares the per-account system units ===
+switch rc=4
+$ fm-on.sh m-lend-mig fm-remote-doctor.sh
+mode=check
+required git=~/.local/bin/git
+required harness=claude:/run/current-system/sw/bin/claude
+check herdr=ok: /run/current-system/sw/bin/herdr
+check lingering=skip: this host declares Firstmate's services as system units
+check remote-job-worker=fixable: the user unit firstmate-remote-job.service would start beside the system unit firstmate-remote-job-lend-mig.service this host declares
+check remote-job-worker-loaded=fixable: the worker (pid 50112) runs outside firstmate-remote-job-lend-mig.service, so it would not come back after a restart
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check herdr-service=fixable: the user unit firstmate-herdr-fm-remote.service would start beside the system unit firstmate-herdr-fm-remote-lend-mig.service this host declares
+check herdr-server=fixable: session fm-remote runs outside firstmate-herdr-fm-remote-lend-mig.service, so it would not come back after a restart
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+action: remote-job-worker: rerun this command with --fix to disable, stop, and remove the user unit
+action: remote-job-worker-loaded: rerun this command with --fix to move it into its service
+action: herdr-service: rerun this command with --fix to disable, stop, and remove the user unit
+action: herdr-server: rerun this command with --fix so the service takes the session over (its current panes close and the parent firstmate relaunches its mates)
+error: this host is not ready for a remote second mate; unresolved: remote-job-worker remote-job-worker-loaded herdr-service herdr-server
+[exit 1]
+=== 3. --fix ===
+$ fm-on.sh m-lend-mig fm-remote-doctor.sh --fix
+mode=fix
+fix remote-job-worker=applied: removed the user unit firstmate-remote-job.service that the system unit replaces
+fix remote-job-worker=applied: installed or reloaded the system unit firstmate-remote-job-lend-mig.service
+fix herdr-service=applied: removed the user unit firstmate-herdr-fm-remote.service that the system unit replaces
+fix herdr-service=applied: session fm-remote runs under the system unit firstmate-herdr-fm-remote-lend-mig.service
+required git=~/.local/bin/git
+required harness=claude:/run/current-system/sw/bin/claude
+check herdr=ok: /run/current-system/sw/bin/herdr
+check lingering=skip: this host declares Firstmate's services as system units
+check remote-job-worker=ok: this host declares the system unit firstmate-remote-job-lend-mig.service
+check remote-job-worker-loaded=ok: the system unit firstmate-remote-job-lend-mig.service runs the worker (pid 55617)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check herdr-service=ok: this host declares the system unit firstmate-herdr-fm-remote-lend-mig.service
+check herdr-server=ok: session fm-remote is running
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+[exit 0]
+ls: cannot access '~/.config/systemd/user/default.target.wants': No such file or directory
+~/.config/systemd/user:
+firstmate-herdr-fm-remote-lend-mig.service loaded active running firstmate-herdr-fm-remote-lend-mig.service
+firstmate-remote-job-lend-mig.service      loaded active running firstmate-remote-job-lend-mig.service
+lend-mig     0::/system.slice/firstmate-remote-job-lend-mig.service                                                         /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh
+lend-mig     0::/system.slice/firstmate-remote-job-lend-mig.service                                                         /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+lend-mig     0::/system.slice/firstmate-remote-job-lend-mig.service                                                         /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+lend-mig     0::/system.slice/firstmate-herdr-fm-remote-lend-mig.service                                                    herdr server --session fm-remote
+=== PRECEDENCE: lend also gets per-account units (both forms run as lend) ===
+check herdr=ok: /run/current-system/sw/bin/herdr
+check remote-job-worker=human: this host's system unit firstmate-remote-job-lend.service does not start at boot (disabled)
+check remote-job-worker-loaded=fixable: the worker (pid 1312) runs outside firstmate-remote-job-lend.service, so it would not come back after a restart
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check herdr-service=human: this host's system unit firstmate-herdr-fm-remote-lend.service does not start at boot (disabled)
+check herdr-server=fixable: session fm-remote runs outside firstmate-herdr-fm-remote-lend.service, so it would not come back after a restart
+=== PRECEDENCE: lend has both forms, each running as lend (per-account units declared at runtime) ===
+firstmate-remote-job.service User=lend inactive enabled
+firstmate-herdr-fm-remote.service User=lend inactive enabled
+firstmate-remote-job-lend.service User=lend active enabled-runtime
+firstmate-herdr-fm-remote-lend.service User=lend active enabled-runtime
+$ fm-on.sh m-lend fm-remote-doctor.sh
+mode=check
+required git=~/.local/bin/git
+required harness=claude:/run/current-system/sw/bin/claude
+check herdr=ok: /run/current-system/sw/bin/herdr
+check lingering=skip: this host declares Firstmate's services as system units
+check remote-job-worker=human: this host's system unit firstmate-remote-job-lend.service does not start at boot (enabled-runtime)
+check remote-job-worker-loaded=ok: the system unit firstmate-remote-job-lend.service runs the worker (pid 60215)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check herdr-service=human: this host's system unit firstmate-herdr-fm-remote-lend.service does not start at boot (enabled-runtime)
+check herdr-server=ok: session fm-remote is running
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+action: remote-job-worker: enable firstmate-remote-job-lend.service in that host's system configuration
+action: herdr-service: enable firstmate-herdr-fm-remote-lend.service in that host's system configuration
+error: this host is not ready for a remote second mate; unresolved: remote-job-worker herdr-service
+[exit 1]
+
+[rc=0]

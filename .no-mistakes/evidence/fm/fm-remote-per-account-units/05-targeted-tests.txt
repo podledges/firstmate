@@ -1,0 +1,12 @@
+# bin/fm-test-run.sh at target 1e096494
+not ok - the trusted doctor could not bootstrap while git was unavailable (missing: 'mode=check')
+--- output ---
+error: required tool git is unavailable and the doctor does not match the trusted bootstrap identity
+FM_TEST_END 2026-12-27T23:03:52Z tests/fm-on.test.sh exit=1 duration_ms=13116 gate_skip=false
+FM_TEST_END 2026-12-27T23:05:52Z tests/fm-remote-job-service.test.sh exit=0 duration_ms=133354 gate_skip=false
+exit 1
+
+# Disposable clone with only DOCTOR_SHA256 updated to the current doctor's hash
+FM_TEST_END 2026-12-27T23:14:08Z tests/fm-on.test.sh exit=0 duration_ms=18590 gate_skip=false
+FM_TEST_END 2026-12-27T23:15:07Z tests/fm-remote-job-launchagent.test.sh exit=0 duration_ms=59476 gate_skip=false
+exit 0

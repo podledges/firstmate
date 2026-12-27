@@ -1,0 +1,35 @@
+# lend-trq: live Herdr pane, stop its units, one ordinary command restarts them; lend untouched
+# NixOS VM, real systemd/sudo/sshd/herdr 0.8.2; primary "captain" drives bin/fm-on.sh over real ssh. Target 1e096494 unless stated.
+
+{"ws":"w2","tab":"w2:t1","pane":"w2:p1"}
+$ fm-on.sh m-lend-trq fm-remote-secondmate-control.sh capture mate 10
+
+[lend-trq@host:~/home]$ echo TRQ-PANE-$((40+2)); id -un
+TRQ-PANE-42
+lend-trq
+
+[lend-trq@host:~/home]$
+[exit 0]
+=== stop only lend-trq's two units (as after a crash) ===
+firstmate-remote-job-lend-trq.service MainPID=0 lend-trq inactive
+firstmate-herdr-fm-remote-lend-trq.service MainPID=0 lend-trq inactive
+$ fm-on.sh m-lend-trq fm-remote-secondmate-control.sh capture mate 10
+
+[lend-trq@host:~/home]$
+[exit 0]
+=== after that one ordinary command ===
+firstmate-remote-job-lend-trq.service MainPID=41765 lend-trq active
+firstmate-herdr-fm-remote-lend-trq.service MainPID=43072 lend-trq active
+--- sudo commands run ---
+lend-trq : PWD=~ ; USER=root ; COMMAND=/run/current-system/sw/bin/systemctl restart firstmate-remote-job-lend-trq.service
+lend-trq : PWD=/ ; USER=root ; COMMAND=/run/current-system/sw/bin/systemctl start firstmate-herdr-fm-remote-lend-trq.service
+lend-mask    0::/system.slice/firstmate-herdr-fm-remote-lend-mask.service                     herdr server --session fm-remote
+lend         0::/system.slice/firstmate-herdr-fm-remote.service                               herdr server --session fm-remote
+lend-mig     0::/system.slice/firstmate-herdr-fm-remote-lend-mig.service                      herdr server --session fm-remote
+lend-trq     0::/system.slice/firstmate-herdr-fm-remote-lend-trq.service                      herdr server --session fm-remote
+--- lend untouched? ---
+lend unit PIDs unchanged
+=== isolation: lend-trq cannot drive lend's unit ===
+sudo: a password is required
+
+[rc=1]

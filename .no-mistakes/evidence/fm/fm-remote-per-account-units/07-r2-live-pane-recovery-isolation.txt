@@ -1,0 +1,29 @@
+# lend-trq: ordinary fm-on commands drive a live pane, restart its own stopped units; lend untouched. Target 47c70cea, same VM.
+
+$ fm-on.sh lend-trq fm-remote-secondmate-control.sh capture mate 10
+
+[lend-trq@host:~/home]$ echo PANE-$((40+2)) $(id -un)
+PANE-42 lend-trq
+
+[lend-trq@host:~/home]$[exit 0]
+=== stop only lend-trq units (as after a crash) ===
+inactive
+inactive
+since 23:32:43
+$ fm-on.sh lend-trq fm-remote-secondmate-control.sh capture mate 10
+[exit 0]
+=== units and sudo commands after that one ordinary command ===
+active
+active
+lend-trq : PWD=~ ; USER=root ; COMMAND=/run/current-system/sw/bin/systemctl restart firstmate-remote-job-lend-trq.service
+lend-trq : PWD=/ ; USER=root ; COMMAND=/run/current-system/sw/bin/systemctl start firstmate-herdr-fm-remote-lend-trq.service
+=== lend (plain) unit MainPIDs before / after ===
+firstmate-remote-job.service 3586|firstmate-remote-job.service 3586
+firstmate-herdr-fm-remote.service 4025|firstmate-herdr-fm-remote.service 4025
+=== isolation: lend-trq sudo on lend units ===
+lend-trq$ sudo -n systemctl restart firstmate-herdr-fm-remote.service
+sudo: a password is required
+[exit 1]
+lend-trq$ sudo -n systemctl stop firstmate-herdr-fm-remote.service
+sudo: a password is required
+[exit 1]

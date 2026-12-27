@@ -1,0 +1,91 @@
+# Adversarial: units carry lend-bad's name but run as lend-trq; lend-none has no git. Target 47c70cea, same VM.
+
+=== declared lend-bad units ===
+Id=firstmate-remote-job-lend-bad.service
+LoadState=loaded
+User=lend-trq
+
+Id=firstmate-herdr-fm-remote-lend-bad.service
+LoadState=loaded
+User=lend-trq
+$ fm-on.sh lend-bad fm-remote-doctor.sh --fix
+mode=fix
+path=~/firstmate/bin:~/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin
+entrypoint=yes
+platform=linux
+required git=~/.local/bin/git
+required jq=/run/current-system/sw/bin/jq
+required herdr=/run/current-system/sw/bin/herdr
+required tasks-axi=/run/current-system/sw/bin/tasks-axi
+required treehouse=/run/current-system/sw/bin/treehouse
+required harness=claude:/run/current-system/sw/bin/claude
+optional tmux=absent
+optional no-mistakes=absent
+optional gh=absent
+check herdr=ok: /run/current-system/sw/bin/herdr
+check gui-session=skip: no Aqua login session applies on linux
+check lingering=human: lingering is off for lend-bad, so its services would stop at logout and not start at boot
+check remote-job-worker=human: the user unit firstmate-remote-job.service cannot be repaired for this account
+check remote-job-worker-loaded=human: firstmate-remote-job.service does not run the worker
+check remote-job-probe=human: no current remote job worker is answering and its service cannot be repaired
+check launchagent=skip: launch agents apply only on darwin
+check launchagent-scope=skip: launch agents apply only on darwin
+check launchagent-loaded=skip: launch agents apply only on darwin
+check herdr-service=human: the user unit firstmate-herdr-fm-remote.service cannot be repaired for this account
+check herdr-server=human: the herdr server for session fm-remote is not running and its service cannot be repaired
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+action: lingering: run 'sudo loginctl enable-linger lend-bad' on that host, or declare firstmate-remote-job-lend-bad.service and firstmate-herdr-fm-remote-lend-bad.service there as system units that run as lend-bad
+action: remote-job-worker: close the lingering gap first
+action: remote-job-worker-loaded: close the lingering gap first
+action: remote-job-probe: close the lingering gap first
+action: herdr-service: close the lingering gap first
+action: herdr-server: close the lingering gap first
+error: this host is not ready for a remote second mate; unresolved: lingering remote-job-worker remote-job-worker-loaded remote-job-probe herdr-service herdr-server
+[exit 1]
+=== after ===
+inactive
+inactive
+sudo commands by lend-bad: 0
+no lend-bad worker or herdr process
+ls: cannot access '~/.config/systemd/user': No such file or directory
+other accounts unit MainPIDs unchanged
+
+=== git-less account (lend-none), target 47c70cea, unpatched checkout ===
+git: not on lend-none PATH
+$ fm-on.sh lend-none fm-remote-doctor.sh
+mode=check
+path=~/firstmate/bin:~/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin
+entrypoint=yes
+platform=linux
+required git=MISSING
+required jq=/run/current-system/sw/bin/jq
+required herdr=/run/current-system/sw/bin/herdr
+required tasks-axi=/run/current-system/sw/bin/tasks-axi
+required treehouse=/run/current-system/sw/bin/treehouse
+required harness=claude:/run/current-system/sw/bin/claude
+optional tmux=absent
+optional no-mistakes=absent
+optional gh=absent
+check herdr=ok: /run/current-system/sw/bin/herdr
+check gui-session=skip: no Aqua login session applies on linux
+check lingering=human: lingering is off for lend-none, so its services would stop at logout and not start at boot
+check remote-job-worker=human: the user unit firstmate-remote-job.service cannot be repaired for this account
+check remote-job-worker-loaded=human: firstmate-remote-job.service does not run the worker
+check remote-job-probe=human: no current remote job worker is answering and its service cannot be repaired
+check launchagent=skip: launch agents apply only on darwin
+check launchagent-scope=skip: launch agents apply only on darwin
+check launchagent-loaded=skip: launch agents apply only on darwin
+check herdr-service=human: the user unit firstmate-herdr-fm-remote.service cannot be repaired for this account
+check herdr-server=human: the herdr server for session fm-remote is not running and its service cannot be repaired
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+action: lingering: run 'sudo loginctl enable-linger lend-none' on that host, or declare firstmate-remote-job-lend-none.service and firstmate-herdr-fm-remote-lend-none.service there as system units that run as lend-none
+action: remote-job-worker: close the lingering gap first
+action: remote-job-worker-loaded: close the lingering gap first
+action: remote-job-probe: close the lingering gap first
+action: herdr-service: close the lingering gap first
+action: herdr-server: close the lingering gap first
+error: required tools do not resolve on the remote runtime PATH: git
+fix: install each one where it resolves on the path reported above, or put a wrapper script for it in ~/.local/bin, which is always on that PATH.
+fix: tools in an unselected nvm version or outside the discovered asdf or mise paths need an absolute wrapper; see docs/remote-secondmates.md for the wrapper recipe.
+error: this host is not ready for a remote second mate; unresolved: lingering remote-job-worker remote-job-worker-loaded remote-job-probe herdr-service herdr-server
+[exit 1]

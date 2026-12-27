@@ -1,0 +1,122 @@
+# Second account: refused at base c698b0eb, ready at target 47c70cea
+# NixOS VM (real systemd, sudo, sshd, herdr 0.8.2); primary drives the worktree bin/fm-on.sh over real ssh.
+
+=== BASE c698b0eb: lend-trq ===
+$ fm-on.sh lend-trq fm-remote-doctor.sh --fix
+mode=fix
+path=~/firstmate/bin:~/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin
+entrypoint=yes
+platform=linux
+required git=~/.local/bin/git
+required jq=/run/current-system/sw/bin/jq
+required herdr=/run/current-system/sw/bin/herdr
+required tasks-axi=/run/current-system/sw/bin/tasks-axi
+required treehouse=/run/current-system/sw/bin/treehouse
+required harness=claude:/run/current-system/sw/bin/claude
+optional tmux=absent
+optional no-mistakes=absent
+optional gh=absent
+check herdr=ok: /run/current-system/sw/bin/herdr
+check gui-session=skip: no Aqua login session applies on linux
+check lingering=human: lingering is off for lend-trq, so its services would stop at logout and not start at boot
+check remote-job-worker=human: the user unit firstmate-remote-job.service cannot be repaired for this account
+check remote-job-worker-loaded=human: firstmate-remote-job.service does not run the worker
+check remote-job-probe=human: no current remote job worker is answering and its service cannot be repaired
+check launchagent=skip: launch agents apply only on darwin
+check launchagent-scope=skip: launch agents apply only on darwin
+check launchagent-loaded=skip: launch agents apply only on darwin
+check herdr-service=human: the user unit firstmate-herdr-fm-remote.service cannot be repaired for this account
+check herdr-server=human: the herdr server for session fm-remote is not running and its service cannot be repaired
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+action: lingering: run 'sudo loginctl enable-linger lend-trq' on that host, or declare firstmate-remote-job.service and firstmate-herdr-fm-remote.service there as system units that run as lend-trq
+action: remote-job-worker: close the lingering gap first
+action: remote-job-worker-loaded: close the lingering gap first
+action: remote-job-probe: close the lingering gap first
+action: herdr-service: close the lingering gap first
+action: herdr-server: close the lingering gap first
+error: this host is not ready for a remote second mate; unresolved: lingering remote-job-worker remote-job-worker-loaded remote-job-probe herdr-service herdr-server
+[exit 1]
+
+=== TARGET 47c70cea: lend-trq ===
+$ fm-on.sh lend-trq fm-remote-doctor.sh --fix
+mode=fix
+path=~/firstmate/bin:~/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin
+entrypoint=yes
+platform=linux
+fix remote-job-worker=applied: installed or reloaded the system unit firstmate-remote-job-lend-trq.service
+fix herdr-service=applied: session fm-remote runs under the system unit firstmate-herdr-fm-remote-lend-trq.service
+required git=~/.local/bin/git
+required jq=/run/current-system/sw/bin/jq
+required herdr=/run/current-system/sw/bin/herdr
+required tasks-axi=/run/current-system/sw/bin/tasks-axi
+required treehouse=/run/current-system/sw/bin/treehouse
+required harness=claude:/run/current-system/sw/bin/claude
+optional tmux=absent
+optional no-mistakes=absent
+optional gh=absent
+check herdr=ok: /run/current-system/sw/bin/herdr
+check gui-session=skip: no Aqua login session applies on linux
+check lingering=skip: this host declares Firstmate's services as system units
+check remote-job-worker=ok: this host declares the system unit firstmate-remote-job-lend-trq.service
+check remote-job-worker-loaded=ok: the system unit firstmate-remote-job-lend-trq.service runs the worker (pid 1835)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check launchagent=skip: launch agents apply only on darwin
+check launchagent-scope=skip: launch agents apply only on darwin
+check launchagent-loaded=skip: launch agents apply only on darwin
+check herdr-service=ok: this host declares the system unit firstmate-herdr-fm-remote-lend-trq.service
+check herdr-server=ok: session fm-remote is running
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+ok: remote second-mate readiness confirmed on this host
+[exit 0]
+
+=== TARGET: lend (plain unit names) ===
+$ fm-on.sh lend fm-remote-doctor.sh --fix
+mode=fix
+path=~/firstmate/bin:~/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin
+entrypoint=yes
+platform=linux
+fix remote-job-worker=applied: installed or reloaded the system unit firstmate-remote-job.service
+fix herdr-service=applied: session fm-remote runs under the system unit firstmate-herdr-fm-remote.service
+required git=~/.local/bin/git
+required jq=/run/current-system/sw/bin/jq
+required herdr=/run/current-system/sw/bin/herdr
+required tasks-axi=/run/current-system/sw/bin/tasks-axi
+required treehouse=/run/current-system/sw/bin/treehouse
+required harness=claude:/run/current-system/sw/bin/claude
+optional tmux=absent
+optional no-mistakes=absent
+optional gh=absent
+check herdr=ok: /run/current-system/sw/bin/herdr
+check gui-session=skip: no Aqua login session applies on linux
+check lingering=skip: this host declares Firstmate's services as system units
+check remote-job-worker=ok: this host declares the system unit firstmate-remote-job.service
+check remote-job-worker-loaded=ok: the system unit firstmate-remote-job.service runs the worker (pid 3655)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check launchagent=skip: launch agents apply only on darwin
+check launchagent-scope=skip: launch agents apply only on darwin
+check launchagent-loaded=skip: launch agents apply only on darwin
+check herdr-service=ok: this host declares the system unit firstmate-herdr-fm-remote.service
+check herdr-server=ok: session fm-remote is running
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+ok: remote second-mate readiness confirmed on this host
+[exit 0]
+
+=== units, their User=, server processes by cgroup, user-unit dirs, sudo commands ===
+firstmate-herdr-fm-remote-lend-bad.service User=lend-trq inactive MainPID=0
+firstmate-herdr-fm-remote-lend-trq.service User=lend-trq active MainPID=2162
+firstmate-herdr-fm-remote.service User=lend active MainPID=4025
+firstmate-remote-job-lend-bad.service User=lend-trq inactive MainPID=0
+firstmate-remote-job-lend-trq.service User=lend-trq active MainPID=1769
+firstmate-remote-job.service User=lend active MainPID=3586
+lend-trq   0::/system.slice/firstmate-remote-job-lend-trq.service                                     /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+lend-trq   0::/system.slice/firstmate-remote-job-lend-trq.service                                     /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+lend-trq   0::/system.slice/firstmate-herdr-fm-remote-lend-trq.service                                /nix/store/n4fsjxkynb3r11yypfmz5hwnrhfqgrf2-herdr-0.8.2/bin/herdr server --session fm-remote
+lend       0::/system.slice/firstmate-remote-job.service                                              /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+lend       0::/system.slice/firstmate-remote-job.service                                              /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+lend       0::/system.slice/firstmate-herdr-fm-remote.service                                         /nix/store/n4fsjxkynb3r11yypfmz5hwnrhfqgrf2-herdr-0.8.2/bin/herdr server --session fm-remote
+lend-trq   0::/system.slice/firstmate-remote-job-lend-trq.service                                     /bin/bash ~/firstmate/bin/fm-remote-job-worker.sh --serve
+ls: cannot access '~*/.config/systemd/user': No such file or directory
+lend-trq : PWD=~ ; USER=root ; COMMAND=/run/current-system/sw/bin/systemctl restart firstmate-remote-job-lend-trq.service
+lend-trq : PWD=~ ; USER=root ; COMMAND=/run/current-system/sw/bin/systemctl restart firstmate-herdr-fm-remote-lend-trq.service
+    lend : PWD=~ ; USER=root ; COMMAND=/run/current-system/sw/bin/systemctl restart firstmate-remote-job.service
+    lend : PWD=~ ; USER=root ; COMMAND=/run/current-system/sw/bin/systemctl restart firstmate-herdr-fm-remote.service

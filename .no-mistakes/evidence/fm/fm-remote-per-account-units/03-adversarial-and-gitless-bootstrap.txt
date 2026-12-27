@@ -1,0 +1,80 @@
+# lend-bad units run as another account; lend-mask unit masked; lend-none has no git
+# NixOS VM, real systemd/sudo/sshd/herdr 0.8.2; primary "captain" drives bin/fm-on.sh over real ssh. Target 1e096494 unless stated.
+
+############ GITLESS
+git on lend-none operator PATH: none
+=== lend-none (no git) at c698b0eb ===
+$ fm-on.sh m-lend-none fm-remote-doctor.sh
+mode=check
+required git=MISSING
+error: required tools do not resolve on the remote runtime PATH: git
+error: this host is not ready for a remote second mate; unresolved: lingering remote-job-worker remote-job-worker-loaded remote-job-probe herdr-service herdr-server
+[exit 1]
+=== lend-none (no git) at 1e096494 ===
+$ fm-on.sh m-lend-none fm-remote-doctor.sh
+error: required tool git is unavailable and the doctor does not match the trusted bootstrap identity
+[exit 64]
+############ BADUSER
+$ fm-on.sh m-lend-bad fm-remote-doctor.sh --fix
+mode=fix
+required git=~/.local/bin/git
+required harness=claude:/run/current-system/sw/bin/claude
+check herdr=ok: /run/current-system/sw/bin/herdr
+check lingering=human: lingering is off for lend-bad, so its services would stop at logout and not start at boot
+check remote-job-worker=human: the user unit firstmate-remote-job.service cannot be repaired for this account
+check remote-job-worker-loaded=human: firstmate-remote-job.service does not run the worker
+check remote-job-probe=human: no current remote job worker is answering and its service cannot be repaired
+check herdr-service=human: the user unit firstmate-herdr-fm-remote.service cannot be repaired for this account
+check herdr-server=human: the herdr server for session fm-remote is not running and its service cannot be repaired
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+action: lingering: run 'sudo loginctl enable-linger lend-bad' on that host, or declare firstmate-remote-job-lend-bad.service and firstmate-herdr-fm-remote-lend-bad.service there as system units that run as lend-bad
+action: remote-job-worker: close the lingering gap first
+action: remote-job-worker-loaded: close the lingering gap first
+action: remote-job-probe: close the lingering gap first
+action: herdr-service: close the lingering gap first
+action: herdr-server: close the lingering gap first
+error: this host is not ready for a remote second mate; unresolved: lingering remote-job-worker remote-job-worker-loaded remote-job-probe herdr-service herdr-server
+[exit 1]
+Id=firstmate-remote-job-lend-bad.service
+LoadState=loaded
+User=lend-trq
+
+Id=firstmate-herdr-fm-remote-lend-bad.service
+LoadState=loaded
+User=lend-trq
+sudo commands by lend-bad: 0
+lend-trq unit PIDs unchanged
+############ MASKED
+Id=firstmate-remote-job-lend-mask.service
+LoadState=masked
+$ fm-on.sh m-lend-mask fm-remote-doctor.sh --fix
+mode=fix
+fix remote-job-worker=failed: could not restart the system unit firstmate-remote-job-lend-mask.service: sudo: a password is required
+required git=~/.local/bin/git
+required harness=claude:/run/current-system/sw/bin/claude
+check herdr=ok: /run/current-system/sw/bin/herdr
+check lingering=skip: this host declares Firstmate's services as system units
+check remote-job-worker=human: this host's system unit firstmate-remote-job-lend-mask.service cannot be used (masked)
+check remote-job-worker-loaded=fixable: the system unit firstmate-remote-job-lend-mask.service is not running the worker (inactive, result success)
+check remote-job-probe=fixable: the remote job worker has not reported a fresh probe
+check herdr-service=ok: this host declares the system unit firstmate-herdr-fm-remote-lend-mask.service
+check herdr-server=ok: session fm-remote is running
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+action: remote-job-worker: repair firstmate-remote-job-lend-mask.service in that host's system configuration
+action: remote-job-worker-loaded: rerun this command with --fix to start it
+action: remote-job-probe: rerun this command with --fix to restart the worker, then rerun through fm-on.sh
+error: this host is not ready for a remote second mate; unresolved: remote-job-worker remote-job-worker-loaded remote-job-probe
+[exit 1]
+ls: cannot access '~/.config/systemd/user': No such file or directory
+
+[rc=2]
+
+=== DISPOSABLE patch of lend-none's checkout only: DOCTOR_SHA256=602a6ac29c44eb42a66d4d9aa1e91bf7acf6bca0ac193626c0b1bde45a603dbc ===
+$ fm-on.sh m-lend-none fm-remote-doctor.sh
+mode=check
+required git=MISSING
+error: required tools do not resolve on the remote runtime PATH: git
+error: this host is not ready for a remote second mate; unresolved: lingering remote-job-worker remote-job-worker-loaded remote-job-probe herdr-service herdr-server
+[exit 1]
+
+[rc=0]

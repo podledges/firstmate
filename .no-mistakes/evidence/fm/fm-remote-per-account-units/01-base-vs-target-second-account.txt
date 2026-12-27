@@ -1,0 +1,63 @@
+# Second account refused at base, ready at target
+# NixOS VM, real systemd/sudo/sshd/herdr 0.8.2; primary "captain" drives bin/fm-on.sh over real ssh. Target 1e096494 unless stated.
+
+=== declared system units ===
+firstmate-herdr-fm-remote-lend-bad.service User=lend-trq inactive
+firstmate-herdr-fm-remote-lend-mask.service User=lend-mask active
+firstmate-herdr-fm-remote-lend-mig.service User=lend-mig active
+firstmate-herdr-fm-remote-lend-trq.service User=lend-trq active
+firstmate-herdr-fm-remote.service User=lend active
+firstmate-remote-job-lend-bad.service User=lend-trq inactive
+firstmate-remote-job-lend-mask.service User= inactive
+firstmate-remote-job-lend-mig.service User=lend-mig active
+firstmate-remote-job-lend-trq.service User=lend-trq active
+firstmate-remote-job.service User=lend active
+
+=== BASE c698b0eb: lend-trq ===
+$ fm-on.sh m-lend-trq fm-remote-doctor.sh
+mode=check
+required git=~/.local/bin/git
+required harness=claude:/run/current-system/sw/bin/claude
+check herdr=ok: /run/current-system/sw/bin/herdr
+check lingering=human: lingering is off for lend-trq, so its services would stop at logout and not start at boot
+check remote-job-worker=human: the user unit firstmate-remote-job.service cannot be repaired for this account
+check remote-job-worker-loaded=human: firstmate-remote-job.service does not run the worker
+check remote-job-probe=human: no current remote job worker is answering and its service cannot be repaired
+check herdr-service=human: the user unit firstmate-herdr-fm-remote.service cannot be repaired for this account
+check herdr-server=human: session fm-remote runs outside firstmate-herdr-fm-remote.service, so it would not come back after a restart
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+action: lingering: run 'sudo loginctl enable-linger lend-trq' on that host, or declare firstmate-remote-job.service and firstmate-herdr-fm-remote.service there as system units that run as lend-trq
+action: remote-job-worker: close the lingering gap first
+action: remote-job-worker-loaded: close the lingering gap first
+action: remote-job-probe: close the lingering gap first
+action: herdr-service: close the lingering gap first
+action: herdr-server: close the lingering gap first
+error: this host is not ready for a remote second mate; unresolved: lingering remote-job-worker remote-job-worker-loaded remote-job-probe herdr-service herdr-server
+[exit 1]
+
+=== TARGET 1e096494: lend-trq ===
+$ fm-on.sh m-lend-trq fm-remote-doctor.sh
+mode=check
+required git=~/.local/bin/git
+required harness=claude:/run/current-system/sw/bin/claude
+check herdr=ok: /run/current-system/sw/bin/herdr
+check lingering=skip: this host declares Firstmate's services as system units
+check remote-job-worker=ok: this host declares the system unit firstmate-remote-job-lend-trq.service
+check remote-job-worker-loaded=ok: the system unit firstmate-remote-job-lend-trq.service runs the worker (pid 15768)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check herdr-service=ok: this host declares the system unit firstmate-herdr-fm-remote-lend-trq.service
+check herdr-server=ok: session fm-remote is running
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+[exit 0]
+
+=== TARGET: lend (plain names) ===
+(Excerpt from the same VM session at 1e096494, taken before the later precedence step added extra -lend units.)
+$ fm-on.sh m-lend fm-remote-doctor.sh --fix
+check lingering=skip: this host declares Firstmate's services as system units
+check remote-job-worker=ok: this host declares the system unit firstmate-remote-job.service
+check remote-job-worker-loaded=ok: the system unit firstmate-remote-job.service runs the worker (pid 1312)
+check remote-job-probe=ok: the remote job worker completed the required-tool probe
+check herdr-service=ok: this host declares the system unit firstmate-herdr-fm-remote.service
+check herdr-server=ok: session fm-remote is running
+check entrypoint-link=ok: ~/.local/bin/fm-remote-entrypoint.sh
+[exit 0]

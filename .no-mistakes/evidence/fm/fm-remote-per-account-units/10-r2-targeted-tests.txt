@@ -1,0 +1,4 @@
+# FM_TEST_BASE_PATH=<resolved nix dirs> bin/fm-test-run.sh tests/fm-on.test.sh tests/fm-remote-job-service.test.sh (target 47c70cea)
+FM_TEST_END 2026-12-27T23:25:34Z tests/fm-on.test.sh exit=0 duration_ms=16662 gate_skip=false
+FM_TEST_END 2026-12-27T23:27:22Z tests/fm-remote-job-service.test.sh exit=0 duration_ms=124570 gate_skip=false
+exit 0
