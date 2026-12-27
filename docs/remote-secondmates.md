@@ -27,7 +27,7 @@ Every path that provisions or launches one refuses a host that is not ready for 
 
 - `fm-remote` is reserved for remote fleet work and must not be used for personal work.
 - The user's interactive Herdr session remains `default` and is not a remote-secondmate prerequisite.
-- Herdr's remote-session server belongs to the host's own GUI login session rather than to the SSH connection.
+- Herdr's remote-session server belongs to the host's own GUI login session on macOS, and to its [systemd service](#linux-services) on Linux, rather than to the SSH connection.
   As a result, the agent's endpoint survives every disconnection the primary's supervision depends on.
 - Local second mates are unaffected and keep their ordinary backend and session selection.
   So do the workers a remote second mate supervises inside its own home.
@@ -82,7 +82,8 @@ Each such command takes these steps:
 On macOS the worker is `dev.firstmate.remote-job`, an Aqua-scoped LaunchAgent at `~/Library/LaunchAgents/dev.firstmate.remote-job.plist` with logs under `~/Library/Logs/`.
 After that bootstrap, every other non-doctor `fm-on.sh` target runs through that worker in the remote account's GUI session.
 It never runs in the SSH process or a Herdr pane.
-Linux uses the same queue and worker protocol without the Aqua-session requirement.
+Linux uses the same queue and worker protocol without the Aqua-session requirement, and runs the worker as the systemd service `firstmate-remote-job.service`.
+[Linux services](#linux-services) covers who owns that service.
 The [`fm-remote-job-worker.sh` header](../bin/fm-remote-job-worker.sh) owns dispatch cadence and the quiet-scan latency for work arriving after its post-activity burst.
 Active-command and result waits use a separate sampling interval; the [`fm-remote-job-lib.sh` header](../bin/fm-remote-job-lib.sh) owns its defaults, overrides, and completion, cancellation, and timeout latency contract.
 
@@ -288,28 +289,68 @@ It acts on whichever server owns the `fm-remote` socket:
 `KeepAlive={SuccessfulExit=false}` lets that exit 0 rest instead of respawning against a held socket.
 The guard's header owns the decision table, and [`bin/fm-remote-herdr-owner-lib.sh`](../bin/fm-remote-herdr-owner-lib.sh) owns the birth markers it reads.
 
+### Linux services
+
+On Linux the worker and the `fm-remote` Herdr server are two systemd services, so both come back by themselves after the host or its WSL restarts:
+
+- `firstmate-remote-job.service`.
+- `firstmate-herdr-fm-remote.service`.
+
+A Linux host therefore needs systemd.
+Who owns them depends on the host:
+
+| Host | What Firstmate does |
+| --- | --- |
+| Declares them as system units that run as the remote account | Starts and restarts them with `sudo -n systemctl start\|restart <unit>`, and never writes them. |
+| Any other Linux host | Writes and enables them as user units under `~/.config/systemd/user/`. |
+
+A host that declares the units must start them at boot and let the account run those `sudo` commands for each unit without a password.
+On a [lent host](#lent-hosts), [Lending is the owner's switch](#lending-is-the-owners-switch) limits that right.
+A declared unit counts as starting at boot when it is `enabled`, or when it is `static`, `generated`, or `linked` and another unit wants or requires it.
+The worker unit must run `bin/fm-remote-job-worker.sh` from the route's `root:`.
+
+A user unit of the same name left from before the host declared the units is a `fixable:` gap, and `--fix` disables, stops, and removes it.
+A symlinked user unit file is never touched and stays a `human:` gap.
+
+Any command that finds the `fm-remote` server stopped starts its service and waits for it, and never starts a server of its own.
+
+User units need lingering, because without it they stop at logout and do not start at boot.
+Firstmate does not turn it on; run this once on the host:
+
+```sh
+sudo loginctl enable-linger <account>
+```
+
+Without lingering, the doctor reports a `human:` gap, and a remote command that needs the worker started is refused.
+Firstmate never falls back to a process that a restart would lose.
+
+A worker or server that runs outside its service is a `fixable:` gap.
+`--fix` moves it into the service, which closes the panes of a server it has to stop, so the parent firstmate relaunches its mates.
+The [`fm-remote-job-lib.sh` header](../bin/fm-remote-job-lib.sh) owns the selection rule.
+
 ### Other repairs and limits
 
 `--fix` also takes these actions:
 
-- It starts the same workers directly on Linux.
+- On Linux, it starts the worker and the `fm-remote` Herdr server as [systemd services](#linux-services).
 - It recreates the `~/.local/bin/fm-remote-entrypoint.sh` symlink when it is absent.
 - It creates only Firstmate-owned required-tool wrappers that it can prove resolve to a version-manager target.
   It stops after one harness satisfies the at-least-one requirement, which is the harness line of the [required remote tools](#required-remote-tools).
 
 Its limits:
 
-- It never installs packages or overwrites a non-Firstmate file at a reserved wrapper path.
+- It never turns on lingering, installs packages, or overwrites a non-Firstmate file at a reserved wrapper path.
 - The dedicated Herdr launch agent owns only the remote-secondmate `fm-remote` server.
   It does not inspect, rewrite, start, stop, or require the user's interactive `default` session or its `dev.firstmate.herdr` launch agent.
 - It re-derives every check from the host afterwards, so what it prints is the state after the repair rather than the intent of one.
 
 ### Steps only a person can take
 
-These steps are never automated and are always reported rather than silently attempted, because SSH cannot create a GUI session from nothing:
+These steps are never automated and are always reported rather than silently attempted:
 
-- The first console login on that Mac, and automatic login in System Settings > Users & Groups when the machine runs headless and must come back on its own after a reboot.
+- The first console login on that Mac, because SSH cannot create a GUI session from nothing, and automatic login in System Settings > Users & Groups when the machine runs headless and must come back on its own after a reboot.
 - FileVault, which holds a reboot at pre-boot authentication before any login session exists.
+- Turning on lingering on a Linux host that does not declare the two services.
 - Installing any missing required tool that no safe wrapper can resolve.
 - Each worker runtime's own `/login`, and any keychain password prompt that login needs.
 
@@ -650,8 +691,11 @@ The primary can give a lent host back, and has no way to ask for it.
 `fm-host-availability.sh` has no verb that opens a host, and it passes no argument to the yield hook.
 Keep it that way when setting up a lent host:
 
-- The guarantee comes from the host: its own mode service identifies the calling account and refuses a request to lend from the account the primary logs in as, and that account has no `sudo`.
+- The guarantee comes from the host: its own mode service identifies the calling account and refuses a request to lend from the account the primary logs in as, and that account has no `sudo` beyond the exception below.
   A key-level command restriction is not part of this design.
+- The one exception is for a host that declares the [Linux services](#linux-services) as system units: the account may run `systemctl start`, `systemctl restart` and, if the host grants it, `systemctl stop` of exactly `firstmate-remote-job.service` and `firstmate-herdr-fm-remote.service`.
+  The grant must list those exact commands and nothing wider, because a wider one could change the lending state.
+  Both declared units must themselves refuse to run while the host is not lent.
 - Never store on the primary a credential that can turn lending on, such as the token of the owner's own remote control for that host.
 
 These rules cover this route only.
@@ -746,6 +790,7 @@ The portable tests use these pieces:
 - A controlled account fixture for the readiness gate.
 
 [`fm-remote-job-launchagent.test.sh`](../tests/fm-remote-job-launchagent.test.sh) exercises the real worker with stubbed asynchronous `launchctl`, covering slow claim sweeps, missing readiness recovery during a sweep, stale readiness without reload, concurrent repair, untracked owners, interrupted repairs, and asynchronous service removal before bootstrap.
+[`fm-remote-job-service.test.sh`](../tests/fm-remote-job-service.test.sh) exercises the real doctor and worker against a stand-in systemd, covering declared system units, user units, missing lingering, refused and skipped starts, processes outside their service, and a host without `/bin/ps`.
 The lifecycle test covers seeding a registered project that this machine has never cloned.
 It asserts that the local project tree is unchanged afterwards.
 It carries Bitbucket, self-hosted, and scp-like origins through to the remote clone.
@@ -761,6 +806,7 @@ bin/fm-test-run.sh tests/fm-remote-job.test.sh
 bin/fm-test-run.sh tests/fm-remote-job-claim-reap.test.sh
 bin/fm-test-run.sh tests/fm-remote-job-claim-retention.test.sh
 bin/fm-test-run.sh tests/fm-remote-job-launchagent.test.sh
+bin/fm-test-run.sh tests/fm-remote-job-service.test.sh
 bin/fm-test-run.sh tests/fm-remote-transport-lanes.test.sh
 bin/fm-test-run.sh tests/fm-remote-doctor.test.sh
 bin/fm-test-run.sh tests/fm-remote-herdr-guard.test.sh
@@ -780,9 +826,10 @@ The doctor performs these account-level checks, and they are only ever exercised
 
 - A real Aqua login session.
 - A real `launchctl` domain.
+- A real systemd manager.
 - A real herdr server.
 
-So the readiness gate's behavior on a genuine Mac remains an operator-run smoke test.
+So the readiness gate's behavior on a genuine Mac or Linux host remains an operator-run smoke test.
 The audit-session facts the guard relies on are recorded with their commands in [runtime backend verification](verification/runtime-backends.md#fm-remote-server-birth-and-login-keychain-access).
 
 ### Read-only post-deploy turnover check

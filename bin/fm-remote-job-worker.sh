@@ -2,18 +2,20 @@
 # Long-lived per-account worker for remote fm-on jobs.
 #
 # This process is launched by the Firstmate-owned dev.firstmate.remote-job
-# LaunchAgent on macOS and by a detached restart supervisor on Linux. It claims
-# only complete 0700 records staged by fm-remote-job-lib.sh under the fixed
-# account queue, refuses symlinks and malformed records, and executes only a
-# tracked non-symlink fm-*.sh under this worker's configured FM_ROOT/bin.
+# LaunchAgent on macOS and by firstmate-remote-job.service on Linux, where it
+# runs the serving loop under its own restart supervisor. It claims only
+# complete 0700 records staged by fm-remote-job-lib.sh under the fixed account
+# queue, refuses symlinks and malformed records, and executes only a tracked
+# non-symlink fm-*.sh under this worker's configured FM_ROOT/bin.
 #
 # Each child runs under env -i with the shared filesystem-composed PATH, HOME,
-# FM_HOME, FM_ROOT_OVERRIDE, and FM_REMOTE_JOB_ACTIVE=1. Commands receive their
-# captured stdin and have a 360-second default timeout. Their stdout and stderr
-# are independently constrained to the job library's 1048576-byte bound. A
-# record is marked done only after its bounded outputs and numeric exit status
-# have been committed. The library header owns the exact record fields and
-# lifecycle.
+# FM_HOME, FM_ROOT_OVERRIDE, and FM_REMOTE_JOB_ACTIVE=1, plus
+# FM_REMOTE_JOB_STATE_ROOT when this worker serves an isolated queue. Commands
+# receive their captured stdin and have a 360-second default timeout. Their
+# stdout and stderr are independently constrained to the job library's
+# 1048576-byte bound. A record is marked done only after its bounded outputs and
+# numeric exit status have been committed. The library header owns the exact
+# record fields and lifecycle.
 #
 # The shared library header owns lane selection, FIFO, and caller-cancellation
 # contracts. This serving loop implements each active lane as a tracked,
@@ -117,7 +119,7 @@ worker_heartbeat_loop() { # <account-home> <owner-pid>
   ready=$(fm_remote_job_worker_ready_path)
   trap 'exit 0' HUP INT TERM
   while kill -0 "$owner" 2>/dev/null &&
-    owner_state=$(/bin/ps -p "$owner" -o state= 2>/dev/null) &&
+    owner_state=$("$FM_REMOTE_JOB_PS" -p "$owner" -o state= 2>/dev/null) &&
     [ -n "$owner_state" ] && [[ "$owner_state" != *Z* ]] &&
     fm_remote_job_lock_owner_matches_process "$account_home" &&
     [ "$FM_REMOTE_JOB_OWNER_PID" = "$owner" ]; do
@@ -126,7 +128,7 @@ worker_heartbeat_loop() { # <account-home> <owner-pid>
     else
       touch -c -- "$ready" || exit 1
     fi
-    /bin/sleep 1
+    "$FM_REMOTE_JOB_SLEEP" 1
   done
 }
 
@@ -934,6 +936,9 @@ worker_run_job() { # <account-home> <job-dir>
   )
   if [ -n "${FM_REMOTE_JOB_PLATFORM_OVERRIDE:-}" ]; then
     child_env+=("FM_REMOTE_JOB_PLATFORM_OVERRIDE=$FM_REMOTE_JOB_PLATFORM_OVERRIDE")
+  fi
+  if [ -n "${FM_REMOTE_JOB_STATE_ROOT:-}" ]; then
+    child_env+=("FM_REMOTE_JOB_STATE_ROOT=$FM_REMOTE_JOB_STATE_ROOT")
   fi
   remaining=$((deadline - $(date +%s)))
   [ "$remaining" -gt 0 ] || {

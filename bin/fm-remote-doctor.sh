@@ -10,17 +10,19 @@
 # worker itself.
 #
 # A remote second mate always runs on the Herdr backend in the dedicated
-# fm-remote session. Its account therefore needs the Firstmate-owned Aqua Herdr
-# agent plus the sibling dev.firstmate.remote-job worker that runs normal fm-on
-# commands through the Aqua or Linux job-worker path. On darwin, that Herdr
-# agent runs bin/fm-remote-herdr-guard.sh through the remote account's login
-# shell (`-l -c`) so the server inherits the account's own environment; the
-# gui/<uid> launchd domain it is bootstrapped into, not the shell, is what
-# gives the server and its panes the Aqua audit session and login-keychain
-# access. The guard execs the server in the foreground under launchd, leaves an
-# Aqua-born server alone, and takes the session over from a server born
-# outside that session (an SSH remote attach wins the socket at boot), because
-# such a server's panes cannot read the login keychain;
+# fm-remote session. Its account therefore needs two services that survive a
+# restart of the host: the Herdr server of that session, and the worker that
+# runs normal fm-on commands. On darwin they are two Firstmate-owned Aqua launch
+# agents; on Linux two systemd services, whose ownership rule is in the header
+# of bin/fm-remote-job-lib.sh. On darwin, that Herdr agent runs
+# bin/fm-remote-herdr-guard.sh through the remote account's login shell
+# (`-l -c`) so the server inherits the account's own environment; the gui/<uid>
+# launchd domain it is bootstrapped into, not the shell, is what gives the
+# server and its panes the Aqua audit session and login-keychain access. The
+# guard execs the server in the foreground under launchd, leaves an Aqua-born
+# server alone, and takes the session over from a server born outside that
+# session (an SSH remote attach wins the socket at boot), because such a
+# server's panes cannot read the login keychain;
 # bin/fm-remote-herdr-owner-lib.sh owns that birth test. Doctor remains
 # invokable over the plain-SSH bootstrap path to inspect and repair that worker.
 # SSH cannot create an Aqua session, so a host with no GUI login is a human
@@ -46,12 +48,13 @@
 # exits non-zero.
 #
 # --fix is idempotent and closes only automatable gaps: it writes and reloads
-# both Firstmate-owned Aqua agents, starts the Linux workers where no Aqua agent
-# applies, recreates the entrypoint symlink, and may add an owned ~/.local/bin
-# wrapper for a required tool it can discover under nvm, asdf, or mise. It never
-# installs packages, creates a login session, writes an auto-login password,
-# changes FileVault, stores an account password, or replaces a non-Firstmate
-# wrapper; those remain reported gaps.
+# both Firstmate-owned Aqua agents, or restarts both Linux services and writes
+# them first where the host does not declare them, removes a user unit that a
+# declared system unit replaces, recreates the entrypoint symlink, and may add
+# an owned ~/.local/bin wrapper for a required tool it can discover under nvm,
+# asdf, or mise. It never installs packages, creates a login session, turns on
+# lingering, writes an auto-login password, changes FileVault, stores an account
+# password, or replaces a non-Firstmate wrapper; those remain reported gaps.
 set -eu
 
 # Resolve this script's directory with builtins only: a host missing a required
@@ -192,13 +195,35 @@ herdr_server_birth() {
 }
 
 # On darwin the session is ready only when its server was born in the Aqua
-# login session; elsewhere any running server is.
-herdr_server_aqua_owned() {
+# login session, and on Linux only when its service runs that server.
+herdr_server_owned() {
   local birth
   herdr_server_running || return 1
-  [ "$PLATFORM" = darwin ] || return 0
+  if [ "$PLATFORM" != darwin ]; then
+    [ "$HERDR_SCOPE" != detached ] || return 0
+    fm_remote_service_load "$HERDR_SCOPE" "$FM_REMOTE_HERDR_UNIT"
+    herdr_service_owns_server
+    return
+  fi
   birth=$(herdr_server_birth)
   fm_remote_herdr_birth_is_aqua "${birth%% *}"
+}
+
+# The Linux service owns the session when a process of its unit holds the
+# session's socket. The kernel's own table answers that, so a server started any
+# other way is never mistaken for it. Reads the unit last loaded into
+# FM_REMOTE_SERVICE_*.
+herdr_service_owns_server() {
+  local socket inode path holder
+  socket=$(herdr_server_status_json | jq -r '.server.socket // empty' 2>/dev/null) || return 1
+  socket=$(fm_backend_herdr_canonical_socket_path "$socket") || return 1
+  while read -r inode path; do
+    [ "$(fm_backend_herdr_canonical_socket_path "$path")" = "$socket" ] || continue
+    while IFS=/ read -r _ _ holder _; do
+      ! fm_remote_service_tracks "$holder" || return 0
+    done < <(find /proc/[0-9]*/fd -lname "socket:\[$inode\]" 2>/dev/null)
+  done < <(awk -v name="${socket##*/}" '{ n = split($8, part, "/") } n > 1 && part[n] == name { print $7, $8 }' /proc/net/unix 2>/dev/null)
+  return 1
 }
 
 launch_agent_is_aqua() {
@@ -365,6 +390,134 @@ remote_job_identity_ok() {
   fm_remote_job_worker_identity_matches "$FM_ROOT" "${HOME:-}"
 }
 
+# --- Linux services ----------------------------------------------------------
+
+# This account must run its own unit but --fix cannot repair it: the account
+# cannot keep units (check_lingering reports why), or the unit file is a symlink
+# Firstmate did not create. Leaves the operator's step in SERVICE_BLOCK.
+service_blocked() { # <scope> <unit>
+  local path
+  [ "$1" = user ] || return 1
+  SERVICE_BLOCK="close the lingering gap first"
+  [ -z "$SERVICE_GAP" ] || return 0
+  path=$(fm_remote_service_unit_path "${HOME:-}" "$2")
+  SERVICE_BLOCK="remove the symlink $path where it is managed, or declare $2 as a system unit"
+  [ -L "$path" ]
+}
+
+check_lingering() {
+  JOB_SCOPE=detached
+  HERDR_SCOPE=detached
+  SERVICE_GAP=
+  if [ "$PLATFORM" = darwin ]; then
+    record lingering "skip: systemd services do not apply on darwin"
+    return 0
+  fi
+  fm_remote_service_select "${HOME:-}" "$FM_REMOTE_JOB_UNIT"
+  JOB_SCOPE=$FM_REMOTE_SERVICE_SCOPE
+  fm_remote_service_select "${HOME:-}" "$FM_REMOTE_HERDR_UNIT"
+  HERDR_SCOPE=$FM_REMOTE_SERVICE_SCOPE
+  case "$JOB_SCOPE:$HERDR_SCOPE" in
+    *user*) ;;
+    detached:*) record lingering "skip: an isolated job queue is not run by a service"; return 0 ;;
+    *) record lingering "skip: this host declares Firstmate's services as system units"; return 0 ;;
+  esac
+  if fm_remote_service_user_gap; then
+    SERVICE_GAP=$FM_REMOTE_SERVICE_GAP
+    record lingering "human: $SERVICE_GAP" "$FM_REMOTE_SERVICE_GAP_ACTION"
+    return 0
+  fi
+  record lingering "ok: this account's services start at boot and outlive its logins"
+}
+
+# A host that declares a system unit may still hold the user unit of the same
+# name, which would start beside it at boot.
+user_unit_remains() { # <unit>
+  local path
+  path=$(fm_remote_service_unit_path "${HOME:-}" "$1")
+  fm_remote_service_load user "$1"
+  case "$FM_REMOTE_SERVICE_ENABLED:$FM_REMOTE_SERVICE_ACTIVE" in
+    enabled*|*:active|*:activating) return 0 ;;
+  esac
+  [ -e "$path" ] || [ -L "$path" ] || [ -L "${path%/*}/default.target.wants/$1" ]
+}
+
+# Record whether a unit is the right one and starts at boot. <text> is the unit
+# file Firstmate would write, and is empty when it cannot be written.
+check_service_unit() { # <check> <scope> <unit> <text>
+  local check=$1 scope=$2 unit=$3 text=$4 path replaced=0
+  path=$(fm_remote_service_unit_path "${HOME:-}" "$unit")
+  [ "$scope" != system ] || ! user_unit_remains "$unit" || replaced=1
+  fm_remote_service_load "$scope" "$unit"
+  if [ "$replaced" -eq 1 ] && [ -L "$path" ]; then
+    record "$check" "human: the symlinked user unit file $path would start beside the system unit $unit" \
+      "run 'systemctl --user disable --now $unit' on that host, then remove that symlink where it is managed"
+  elif [ "$replaced" -eq 1 ]; then
+    record "$check" "fixable: the user unit $unit would start beside the system unit this host declares" \
+      "rerun this command with --fix to disable, stop, and remove the user unit"
+  elif [ "$scope" = system ]; then
+    if [ "$FM_REMOTE_SERVICE_LOAD" != loaded ]; then
+      record "$check" "human: this host's system unit $unit cannot be used (${FM_REMOTE_SERVICE_LOAD:-no answer})" \
+        "repair $unit in that host's system configuration"
+      return 0
+    fi
+    case "$FM_REMOTE_SERVICE_ENABLED:$FM_REMOTE_SERVICE_PULLED" in
+      enabled:*|static:?*|generated:?*|linked:?*) record "$check" "ok: this host declares the system unit $unit" ;;
+      *)
+        record "$check" "human: this host's system unit $unit does not start at boot (${FM_REMOTE_SERVICE_ENABLED:-unknown})" \
+          "enable $unit in that host's system configuration"
+        ;;
+    esac
+  elif service_blocked "$scope" "$unit"; then
+    record "$check" "human: the user unit $unit cannot be repaired for this account" "$SERVICE_BLOCK"
+  elif [ -z "$text" ]; then
+    record "$check" "human: $unit cannot be written, because herdr does not resolve or a path contains a quote, backslash, % or \$" \
+      "install herdr and keep the Firstmate checkout at a path without those characters"
+  elif fm_remote_service_contract_matches "${HOME:-}" "$unit" "$text"; then
+    record "$check" "ok: the user unit $unit matches the Firstmate-owned contract"
+  else
+    record "$check" "fixable: the user unit $unit is missing or does not match the Firstmate-owned contract" \
+      "rerun this command with --fix to write and enable it"
+  fi
+}
+
+check_remote_job_service() {
+  local pid
+  check_service_unit remote-job-worker "$JOB_SCOPE" "$FM_REMOTE_JOB_UNIT" \
+    "$(fm_remote_job_render_unit "$FM_ROOT" || true)"
+  pid=
+  ! remote_job_existing_state || pid=$(cat "$FM_REMOTE_JOB_STATE/worker.pid" 2>/dev/null || true)
+  case "$pid" in ''|*[!0-9]*) pid= ;; *) kill -0 "$pid" 2>/dev/null || pid= ;; esac
+  if [ -n "$pid" ] && fm_remote_service_tracks "$pid"; then
+    record remote-job-worker-loaded "ok: the $JOB_SCOPE unit $FM_REMOTE_JOB_UNIT runs the worker (pid $pid)"
+  elif service_blocked "$JOB_SCOPE" "$FM_REMOTE_JOB_UNIT"; then
+    record remote-job-worker-loaded "human: $FM_REMOTE_JOB_UNIT does not run the worker" "$SERVICE_BLOCK"
+  elif [ -n "$pid" ]; then
+    record remote-job-worker-loaded "fixable: the worker (pid $pid) runs outside $FM_REMOTE_JOB_UNIT, so it would not come back after a restart" \
+      "rerun this command with --fix to move it into its service"
+  else
+    record remote-job-worker-loaded "fixable: the $JOB_SCOPE unit $FM_REMOTE_JOB_UNIT is not running the worker (${FM_REMOTE_SERVICE_ACTIVE:-unknown}, result ${FM_REMOTE_SERVICE_RESULT:-unknown})" \
+      "rerun this command with --fix to start it"
+  fi
+}
+
+# Through the account's login shell (%s), so the server's panes get the
+# account's own environment, as on darwin.
+render_herdr_unit() {
+  local herdr_bin
+  herdr_bin=$(command -v herdr 2>/dev/null) && fm_remote_service_safe_path "$herdr_bin" || return 1
+  fm_remote_service_render "Firstmate Herdr server for session $HERDR_SESSION_NAME" \
+    "%s -l -c \"exec '$herdr_bin' server --session $HERDR_SESSION_NAME\""
+}
+
+check_herdr_service() {
+  if [ "$HERDR_SCOPE" = detached ]; then
+    record herdr-service "skip: no systemd service applies here"
+    return 0
+  fi
+  check_service_unit herdr-service "$HERDR_SCOPE" "$FM_REMOTE_HERDR_UNIT" "$(render_herdr_unit || true)"
+}
+
 check_remote_job_worker() {
   local worker
   worker="$FM_ROOT/bin/fm-remote-job-worker.sh"
@@ -395,6 +548,8 @@ check_remote_job_worker() {
       record remote-job-worker-loaded "human: $FM_REMOTE_JOB_LABEL cannot be loaded because gui/$UID_NUM has no login session" \
         "close the login-session gap first; SSH cannot create an Aqua session"
     fi
+  elif [ "$JOB_SCOPE" != detached ] && [ "${FM_REMOTE_JOB_ACTIVE:-}" != 1 ]; then
+    check_remote_job_service
   else
     local pid
     pid=$(cat "${FM_REMOTE_JOB_STATE_ROOT:-${HOME:-}/.firstmate/remote-job}/worker.pid" 2>/dev/null || true)
@@ -408,7 +563,10 @@ check_remote_job_worker() {
       record remote-job-worker-loaded "skip: Aqua launch agents do not apply on $PLATFORM"
     fi
   fi
-  if ! remote_job_probe_ok; then
+  if ! remote_job_identity_ok && service_blocked "$JOB_SCOPE" "$FM_REMOTE_JOB_UNIT"; then
+    record remote-job-probe "human: no current remote job worker is answering and its service cannot be repaired" \
+      "$SERVICE_BLOCK"
+  elif ! remote_job_probe_ok; then
     record remote-job-probe "fixable: the remote job worker has not reported a fresh probe" \
       "rerun this command with --fix to restart the worker, then rerun through fm-on.sh"
   elif ! remote_job_identity_ok; then
@@ -551,9 +709,28 @@ repair_required_wrappers() {
   done
 }
 
+# Disable, stop, and remove the user unit a system unit replaces. The files are
+# removed even when no user manager answers, so nothing starts them at boot.
+remove_replaced_user_unit() { # <check-to-report-under> <unit>
+  local path
+  path=$(fm_remote_service_unit_path "${HOME:-}" "$2")
+  [ ! -L "$path" ] && user_unit_remains "$2" || return 0
+  fm_remote_service_ctl user stop "$2" >/dev/null 2>&1 || true
+  fm_remote_service_ctl user disable "$2" >/dev/null 2>&1 || true
+  if ! rm -f -- "$path" "${path%/*}/default.target.wants/$2"; then
+    fix_report "$1" failed "cannot remove the user unit $2 at $path"
+    return 1
+  fi
+  fm_remote_service_ctl user daemon-reload >/dev/null 2>&1 || true
+  fix_report "$1" applied "removed the user unit $2 that the system unit replaces"
+}
+
 fix_remote_job_worker() {
-  if fm_remote_job_ensure_worker "$FM_ROOT" "${HOME:-}"; then
-    [ "$FM_REMOTE_JOB_REPAIRED" -eq 0 ] || fix_report remote-job-worker applied "installed or reloaded $FM_REMOTE_JOB_LABEL"
+  local what=$FM_REMOTE_JOB_LABEL
+  [ "$JOB_SCOPE" != system ] || remove_replaced_user_unit remote-job-worker "$FM_REMOTE_JOB_UNIT" || return 1
+  [ "$JOB_SCOPE" = detached ] || what="the $JOB_SCOPE unit $FM_REMOTE_JOB_UNIT"
+  if fm_remote_job_ensure_worker "$FM_ROOT" "${HOME:-}" service; then
+    [ "$FM_REMOTE_JOB_REPAIRED" -eq 0 ] || fix_report remote-job-worker applied "installed or reloaded $what"
     return 0
   fi
   fix_report remote-job-worker failed "${FM_REMOTE_JOB_ERROR:-the remote job worker could not start}"
@@ -665,7 +842,15 @@ check_herdr_server() {
   fi
   if herdr_server_running; then
     if [ "$PLATFORM" != darwin ]; then
-      record herdr-server "ok: session $HERDR_SESSION_NAME is running"
+      if herdr_server_owned; then
+        record herdr-server "ok: session $HERDR_SESSION_NAME is running"
+      elif service_blocked "$HERDR_SCOPE" "$FM_REMOTE_HERDR_UNIT"; then
+        record herdr-server "human: session $HERDR_SESSION_NAME runs outside $FM_REMOTE_HERDR_UNIT, so it would not come back after a restart" \
+          "$SERVICE_BLOCK"
+      else
+        record herdr-server "fixable: session $HERDR_SESSION_NAME runs outside $FM_REMOTE_HERDR_UNIT, so it would not come back after a restart" \
+          "rerun this command with --fix so the service takes the session over (its current panes close and the parent firstmate relaunches its mates)"
+      fi
       return 0
     fi
     local birth
@@ -692,6 +877,11 @@ check_herdr_server() {
   if [ "$PLATFORM" = darwin ] && ! check_is_ok gui-session; then
     record herdr-server "human: the herdr server for session $HERDR_SESSION_NAME is not running and there is no GUI login session to start it in" \
       "close the login-session gap first; a server started over SSH would not belong to an Aqua session"
+    return 0
+  fi
+  if service_blocked "$HERDR_SCOPE" "$FM_REMOTE_HERDR_UNIT"; then
+    record herdr-server "human: the herdr server for session $HERDR_SESSION_NAME is not running and its service cannot be repaired" \
+      "$SERVICE_BLOCK"
     return 0
   fi
   record herdr-server "fixable: the herdr server for session $HERDR_SESSION_NAME is not running" \
@@ -725,8 +915,10 @@ run_checks() { # <resolved-login-shell>
   CHECK_ACTIONS=()
   check_herdr
   check_gui_session
+  check_lingering
   check_remote_job_worker
   check_launch_agent "$shell"
+  check_herdr_service
   check_herdr_server
   check_entrypoint_link
 }
@@ -797,11 +989,47 @@ reload_launch_agent() { # <check-to-report-under>
 wait_for_herdr_server() {
   local i=0
   while [ "$i" -lt 20 ]; do
-    herdr_server_aqua_owned && return 0
+    herdr_server_owned && return 0
     i=$((i + 1))
     sleep 0.5
   done
   return 1
+}
+
+# A server started outside the service keeps the socket, so it is stopped first;
+# a server the service already runs is left alone, panes included.
+fix_herdr_service() {
+  local i=0 text
+  [ "$HERDR_SCOPE" != system ] || remove_replaced_user_unit herdr-service "$FM_REMOTE_HERDR_UNIT" || return 1
+  if [ "$HERDR_SCOPE" = user ]; then
+    text=$(render_herdr_unit) || return 1
+    if ! fm_remote_service_install "${HOME:-}" "$FM_REMOTE_HERDR_UNIT" "$text"; then
+      fix_report herdr-service failed "$FM_REMOTE_JOB_ERROR"
+      return 1
+    fi
+  fi
+  if ! herdr_server_owned; then
+    if herdr_server_running; then
+      fm_backend_herdr_cli "$HERDR_SESSION_NAME" server stop >/dev/null 2>&1 || true
+      while herdr_server_running && [ "$i" -lt 20 ]; do
+        i=$((i + 1))
+        sleep 0.5
+      done
+      if herdr_server_running; then
+        fix_report herdr-service failed "the server that holds session $HERDR_SESSION_NAME outside $FM_REMOTE_HERDR_UNIT did not stop within 10s"
+        return 1
+      fi
+    fi
+    if ! fm_remote_service_restart "$HERDR_SCOPE" "$FM_REMOTE_HERDR_UNIT"; then
+      fix_report herdr-service failed "$FM_REMOTE_JOB_ERROR"
+      return 1
+    fi
+    if ! wait_for_herdr_server; then
+      fix_report herdr-service failed "session $HERDR_SESSION_NAME did not come up within 10s: $(fm_remote_service_describe "$HERDR_SCOPE" "$FM_REMOTE_HERDR_UNIT")"
+      return 1
+    fi
+  fi
+  fix_report herdr-service applied "session $HERDR_SESSION_NAME runs under the $HERDR_SCOPE unit $FM_REMOTE_HERDR_UNIT"
 }
 
 start_herdr_server() {
@@ -831,7 +1059,7 @@ link_entrypoint() {
 }
 
 apply_fixes() { # <resolved-login-shell>
-  local shell=$1 i name value launch_agent_written=0 launch_agent_reloaded=0 remote_job_fixed=0
+  local shell=$1 i name value launch_agent_written=0 launch_agent_reloaded=0 remote_job_fixed=0 herdr_service_fixed=0
   repair_required_wrappers
   i=0
   while [ "$i" -lt "${#CHECK_NAMES[@]}" ]; do
@@ -860,7 +1088,13 @@ apply_fixes() { # <resolved-login-shell>
         launch_agent_reloaded=1
         reload_launch_agent launchagent-loaded || true
         ;;
-      herdr-server)
+      herdr-service|herdr-server)
+        if [ "$HERDR_SCOPE" != detached ]; then
+          [ "$herdr_service_fixed" -eq 0 ] || continue
+          herdr_service_fixed=1
+          fix_herdr_service || true
+          continue
+        fi
         # On darwin the launch agent owns the server, so restart it through
         # launchd rather than starting a stray one outside the Aqua session. A
         # reload earlier in this same pass has already done that.

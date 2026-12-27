@@ -61,17 +61,21 @@ wait_child() { # <pid> <seconds>
   return 1
 }
 
-# True when <pid>'s parent is a reaper for orphaned processes: init itself, or
-# a subreaper systemd registers one hop below init (PR_SET_CHILD_SUBREAPER,
-# e.g. `systemd --user`) - a live host's per-user manager adopts orphans there
-# instead of letting them reach real init, and that is just as orphaned for
-# this fixture's purpose.
+# The process that adopts orphans here: init, or a subreaper below it such as
+# `systemd --user` or WSL's per-session init. Ask a real orphan rather than
+# guess how deep it sits.
+orphan_reaper() {
+  local probe parent
+  # shellcheck disable=SC2016 # The inner shell expands $!.
+  probe=$(bash -c 'sleep 5 >/dev/null 2>&1 & echo $!')
+  parent=$(ppid_of "$probe")
+  kill "$probe" 2>/dev/null || true
+  printf '%s\n' "$parent"
+}
+ORPHAN_REAPER=$(orphan_reaper)
+
 is_orphaned() { # <pid>
-  local parent
-  parent=$(ppid_of "$1")
-  case "$parent" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$parent" = 1 ] && return 0
-  [ "$(ppid_of "$parent")" = 1 ]
+  [ -n "$ORPHAN_REAPER" ] && [ "$(ppid_of "$1")" = "$ORPHAN_REAPER" ]
 }
 
 # Wait up to <seconds> for <pid> to be reparented to an orphan reaper (see

@@ -265,6 +265,11 @@ fm_test_cleanup() {
   fi
 }
 
+# The base system's own tools, for a fixture that must hide the runner's PATH.
+# NixOS keeps them outside the usual directories.
+FM_TEST_SYSTEM_PATH=/usr/bin:/bin:/usr/sbin:/sbin
+[ -x /usr/bin/id ] || FM_TEST_SYSTEM_PATH="$FM_TEST_SYSTEM_PATH:$(dirname "$(command -v id)")"
+
 fm_test_tmproot() {
   local prefix=${1:-fm-test} root tmp_base
   tmp_base=$(fm_test_tmpdir)

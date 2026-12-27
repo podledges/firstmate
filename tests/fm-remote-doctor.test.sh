@@ -35,7 +35,8 @@ TOOLS="$TMP_ROOT/tools"
 mkdir -p "$TOOLS"
 ln -sf "$(command -v git)" "$TOOLS/git"
 ln -sf "$(command -v jq)" "$TOOLS/jq"
-BASE_PATH="$TOOLS:/usr/bin:/bin:/usr/sbin:/sbin"
+BASE_PATH="$TOOLS:$FM_TEST_SYSTEM_PATH"
+REAL_SLEEP=$(command -v sleep)
 
 # Real socket-owner holders for the Darwin birth check: jq blocked on a fifo
 # this test keeps open, with exactly the marker environment each birth needs.
@@ -76,6 +77,7 @@ new_case() {
   unset CASE_SECOND_LOGIN_SHELL
   unset CASE_ENV_SHELL
   unset CASE_RESOLVE_DSCL
+  unset CASE_JOB_STATE_ROOT
   CASE_N=$((CASE_N + 1))
   CASE_LOGIN_SHELL=${4:-/bin/sh}
   CASE_DIR="$TMP_ROOT/case$CASE_N"
@@ -94,6 +96,9 @@ new_case() {
   : > "$CASE_LAUNCHCTL_LOG"
   : > "$CASE_FORBIDDEN_LOG"
   [ "$want_gui" != gui ] || touch "$CASE_STATE/gui-session"
+  # An isolated queue keeps these cases away from the runner's own systemd;
+  # tests/fm-remote-job-service.test.sh owns the Linux services.
+  [ "$platform" != Linux ] || CASE_JOB_STATE_ROOT="$CASE_STATE/remote-job"
 
   cat > "$CASE_BIN/uname" <<SH
 #!/usr/bin/env bash
@@ -226,7 +231,7 @@ SH
 #!/usr/bin/env bash
 set -u
 [ "${FM_FAKE_DSCL_FAIL:-0}" != 1 ] || exit 1
-[ "${FM_FAKE_DSCL_HANG:-0}" != 1 ] || exec /bin/sleep 30
+[ "${FM_FAKE_DSCL_HANG:-0}" != 1 ] || exec "$FM_FAKE_REAL_SLEEP" 30
 if [ "${1:-}" = . ] && [ "${2:-}" = -read ] && [ "${4:-}" = UserShell ]; then
   count_file="$FM_FAKE_STATE/dscl-count"
   count=$(cat "$count_file" 2>/dev/null || printf 0)
@@ -302,6 +307,8 @@ doctor() {
     HOME="$CASE_HOME" \
     FM_HOME="$CASE_PROJECT_HOME" \
     PATH="$CASE_HOME/.local/bin:$CASE_BIN:$BASE_PATH" \
+    FM_REMOTE_JOB_STATE_ROOT="${CASE_JOB_STATE_ROOT-}" \
+    FM_FAKE_REAL_SLEEP="$REAL_SLEEP" \
     FM_FAKE_STATE="$CASE_STATE" \
     FM_FAKE_LAUNCHCTL_LOG="$CASE_LAUNCHCTL_LOG" \
     FM_FAKE_FORBIDDEN_LOG="$CASE_FORBIDDEN_LOG" \
@@ -763,7 +770,7 @@ assert_no_grep '^bootout\|^bootstrap\|^kickstart' "$CASE_LAUNCHCTL_LOG" \
   "repeated repair reloaded an already healthy login-shell agent"
 pass "repeated repair reuses one resolved login shell and remains a no-op"
 
-# --- linux has no launch agent, and --fix starts the server directly ---------
+# --- linux has no launch agent, and an isolated queue has no service ----------
 
 new_case Linux with-herdr no-gui
 doctor
@@ -771,6 +778,7 @@ expect_code 1 "$DOCTOR_RC" "a linux host with a stopped herdr server was reporte
 assert_contains "$DOCTOR_OUT" 'platform=linux' "the platform was misreported"
 assert_contains "$DOCTOR_OUT" 'check launchagent=skip:' "launch agents were checked on linux"
 assert_contains "$DOCTOR_OUT" 'check gui-session=skip:' "an Aqua login session was required on linux"
+assert_contains "$DOCTOR_OUT" 'check lingering=skip:' "an isolated queue was held to the account's services"
 assert_contains "$DOCTOR_OUT" 'check herdr-server=fixable:' "a stopped linux herdr server was not tagged fixable"
 doctor --fix
 expect_code 0 "$DOCTOR_RC" "--fix did not start the herdr server on linux"
@@ -831,14 +839,15 @@ for tool in herdr tasks-axi treehouse claude; do
   ln -s "$CASE_BIN/$tool" "$CASE_HOME/.local/bin/$tool"
 done
 HOME="$CASE_HOME" FM_ROOT_OVERRIDE="$ROOT" FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux \
+  FM_REMOTE_JOB_STATE_ROOT="$CASE_JOB_STATE_ROOT" \
   "$ROOT/bin/fm-remote-job-worker.sh" > "$CASE_STATE/worker.out" 2> "$CASE_STATE/worker.err" &
 DOCTOR_WORKER_PID=$!
 for _ in $(seq 1 100); do
-  [ -f "$CASE_HOME/.firstmate/remote-job/worker.ready" ] && break
+  [ -f "$CASE_JOB_STATE_ROOT/worker.ready" ] && break
   sleep 0.05
 done
-assert_present "$CASE_HOME/.firstmate/remote-job/worker.ready" "the stale-identity fixture worker did not start"
-printf 'stale-worker-identity\n' > "$CASE_HOME/.firstmate/remote-job/worker.identity"
+assert_present "$CASE_JOB_STATE_ROOT/worker.ready" "the stale-identity fixture worker did not start"
+printf 'stale-worker-identity\n' > "$CASE_JOB_STATE_ROOT/worker.identity"
 doctor
 expect_code 1 "$DOCTOR_RC" "doctor accepted a live worker with stale code identity"
 assert_contains "$DOCTOR_OUT" 'check remote-job-worker=fixable: the running remote job worker does not match the current Firstmate code' \
@@ -851,7 +860,7 @@ assert_contains "$DOCTOR_OUT" 'fix remote-job-worker=applied:' "--fix did not re
 assert_contains "$DOCTOR_OUT" 'check remote-job-worker=ok:' "the refreshed worker was not confirmed ready"
 assert_contains "$DOCTOR_OUT" 'check remote-job-probe=ok: the remote job worker completed the required-tool probe' \
   "doctor did not probe tools through the refreshed worker"
-DOCTOR_WORKER_PID=$(cat "$CASE_HOME/.firstmate/remote-job/worker.pid")
+DOCTOR_WORKER_PID=$(cat "$CASE_JOB_STATE_ROOT/worker.pid")
 kill -TERM "$DOCTOR_WORKER_PID"
 for _ in $(seq 1 100); do
   kill -0 "$DOCTOR_WORKER_PID" 2>/dev/null || break

@@ -38,7 +38,7 @@
 set -eu
 
 PROTOCOL=1
-DOCTOR_SHA256=78efccd6cb7a0123400e49fa323292a64c8e3c7ebd3717151be69f87735302fb
+DOCTOR_SHA256=63a083c1689098a042904397d9b34e1084a2ad638cc19f3f776f61aea097b461
 REAL_SOURCE=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${BASH_SOURCE[0]}" 2>/dev/null) ||
   REAL_SOURCE=$(realpath "${BASH_SOURCE[0]}" 2>/dev/null) ||
   REAL_SOURCE=${BASH_SOURCE[0]}
@@ -79,13 +79,16 @@ path_is_ancestor() { # <ancestor> <path>
 }
 
 sha256_file() { # <path>
-  local path=$1 digest extra
+  local path=$1 digest extra operator_sha256sum
   if [ -x /usr/bin/shasum ]; then
     read -r digest extra < <(/usr/bin/shasum -a 256 "$path") || return 1
   elif [ -x /usr/bin/sha256sum ]; then
     read -r digest extra < <(/usr/bin/sha256sum "$path") || return 1
   elif [ -x /bin/sha256sum ]; then
     read -r digest extra < <(/bin/sha256sum "$path") || return 1
+  elif operator_sha256sum=$(fm_remote_job_operator_tool sha256sum); then
+    # NixOS has none of the fixed paths.
+    read -r digest extra < <("$operator_sha256sum" "$path") || return 1
   else
     return 1
   fi

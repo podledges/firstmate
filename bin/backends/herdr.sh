@@ -1657,6 +1657,27 @@ fm_backend_herdr_projection_order_best_effort() {  # <session> <created-workspac
   return 0
 }
 
+# fm_backend_herdr_service_start: start the Linux unit that owns the fm-remote
+# session (bin/fm-remote-job-lib.sh's header owns which hosts have one).
+# Returns 0 when started, 2 when no service owns the session here, and 1 when
+# one does but cannot be started. A subshell keeps that library's globals out of
+# the caller.
+fm_backend_herdr_service_start() (
+  # shellcheck source=bin/fm-remote-job-lib.sh
+  . "$FM_BACKEND_HERDR_ROOT/bin/fm-remote-job-lib.sh" || exit 1
+  [ "$(fm_remote_job_platform)" = linux ] || exit 2
+  fm_remote_service_select "${HOME:-}" "$FM_REMOTE_HERDR_UNIT"
+  [ "$FM_REMOTE_SERVICE_SCOPE" != detached ] || exit 2
+  if [ "$FM_REMOTE_SERVICE_SCOPE" = user ] && fm_remote_service_user_gap; then
+    printf 'error: %s; %s\n' "$FM_REMOTE_SERVICE_GAP" "$FM_REMOTE_SERVICE_GAP_ACTION" >&2
+    exit 1
+  fi
+  fm_remote_service_restart "$FM_REMOTE_SERVICE_SCOPE" "$FM_REMOTE_HERDR_UNIT" start || {
+    printf 'error: %s\n' "$FM_REMOTE_JOB_ERROR" >&2
+    exit 1
+  }
+)
+
 # fm_backend_herdr_server_ensure: start the herdr server for <session>
 # headless (no TUI client) if not already running, mirroring tmux's `tmux
 # has-session || tmux new-session -d`. Verified: a bare socket CLI call does
@@ -1664,16 +1685,26 @@ fm_backend_herdr_projection_order_best_effort() {  # <session> <created-workspac
 # call. The server outlives its launcher and passes its startup environment to
 # every later pane, so remove home, harness identity, and supervision selection
 # inherited from whichever agent happened to start it. Bounded poll for the
-# server to report running.
+# server to report running. Where a systemd service owns the session, that
+# service is started instead, so no server ever runs outside it.
 fm_backend_herdr_server_ensure() {  # <session>
-  local session=$1 running out i
+  local session=$1 running out i service=2
   running=$(fm_backend_herdr_cli "$session" status --json 2>/dev/null | jq -r '.server.running // false' 2>/dev/null)
   [ "$running" = "true" ] && return 0
-  (
-    unset FM_HOME FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_PROJECTS_OVERRIDE FM_CONFIG_OVERRIDE \
-      CURSOR_AGENT CURSOR_INVOKED_AS CLAUDECODE PI_CODING_AGENT FM_PI_HARNESS GROK_AGENT FM_SUPERVISION_MODEL
-    fm_backend_herdr_cli "$session" server >/dev/null 2>&1 &
-  ) || return 1
+  if [ "$session" = fm-remote ]; then
+    fm_backend_herdr_service_start && service=0 || service=$?
+  fi
+  case "$service" in
+    0) ;;
+    2)
+      (
+        unset FM_HOME FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_PROJECTS_OVERRIDE FM_CONFIG_OVERRIDE \
+          CURSOR_AGENT CURSOR_INVOKED_AS CLAUDECODE PI_CODING_AGENT FM_PI_HARNESS GROK_AGENT FM_SUPERVISION_MODEL
+        fm_backend_herdr_cli "$session" server >/dev/null 2>&1 &
+      ) || return 1
+      ;;
+    *) return 1 ;;
+  esac
   for i in $(seq 1 20); do
     running=$(fm_backend_herdr_cli "$session" status --json 2>/dev/null | jq -r '.server.running // false' 2>/dev/null)
     [ "$running" = "true" ] && return 0
