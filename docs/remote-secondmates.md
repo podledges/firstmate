@@ -304,6 +304,7 @@ Who owns them depends on the host:
 | Any other Linux host | Writes and enables them as user units under `~/.config/systemd/user/`. |
 
 A host that declares the units must start them at boot and let the account run those `sudo` commands for each unit without a password.
+On a [lent host](#lent-hosts), [Lending is the owner's switch](#lending-is-the-owners-switch) limits that right.
 A declared unit counts as starting at boot when it is `enabled`, or when it is `static`, `generated`, or `linked` and another unit wants or requires it.
 The worker unit must run `bin/fm-remote-job-worker.sh` from the route's `root:`.
 
@@ -689,8 +690,11 @@ The primary can give a lent host back, and has no way to ask for it.
 `fm-host-availability.sh` has no verb that opens a host, and it passes no argument to the yield hook.
 Keep it that way when setting up a lent host:
 
-- The guarantee comes from the host: its own mode service identifies the calling account and refuses a request to lend from the account the primary logs in as, and that account has no `sudo`.
+- The guarantee comes from the host: its own mode service identifies the calling account and refuses a request to lend from the account the primary logs in as, and that account has no `sudo` beyond the exception below.
   A key-level command restriction is not part of this design.
+- The one exception is for a host that declares the [Linux services](#linux-services) as system units: the account may run `systemctl start`, `systemctl restart` and, if the host grants it, `systemctl stop` of exactly `firstmate-remote-job.service` and `firstmate-herdr-fm-remote.service`.
+  The grant must list those exact commands and nothing wider, because a wider one could change the lending state.
+  Both declared units must themselves refuse to run while the host is not lent.
 - Never store on the primary a credential that can turn lending on, such as the token of the owner's own remote control for that host.
 
 These rules cover this route only.
