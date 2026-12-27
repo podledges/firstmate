@@ -419,7 +419,7 @@ test_cli_helper_sets_env_and_appends_trailing_session_flag() {
 # shellcheck disable=SC2016
 run_with_clients() {  # <dir> <path> <body>
   local dir=$1 path=$2 body=$3
-  FM_HERDR_PAIR_DIR="$dir" PATH="$path:$dir/tools:/usr/bin:/bin" \
+  FM_HERDR_PAIR_DIR="$dir" PATH="$path:$dir/tools:$FM_TEST_SYSTEM_PATH" \
     bash -c ". \"\$0/bin/backends/herdr.sh\"; $body" "$ROOT"
 }
 
@@ -963,7 +963,7 @@ esac
 SH
   chmod +x "$dir/bin/herdr"
   for shape in legacy-equal legacy-older no-protocol stopped; do
-    out=$(FM_HERDR_STATUS_SHAPE=$shape PATH="$dir/tools:/usr/bin:/bin" \
+    out=$(FM_HERDR_STATUS_SHAPE=$shape PATH="$dir/tools:$FM_TEST_SYSTEM_PATH" \
       bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_client_status "$1" fm-remote' "$ROOT" "$dir/bin/herdr")
     case "$shape" in
       legacy-equal) [ "$out" = 'true|true' ] || fail "legacy equal protocols should read compatible, got: $out" ;;
