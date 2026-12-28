@@ -28,8 +28,9 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-remote-job-lib.sh`   | Shared bounded remote job queue, worker readiness, LaunchAgent and systemd contracts, and filesystem-composed PATH |
 | `fm-remote-job-worker.sh` | Long-lived remote queue worker for tracked `fm-*.sh` commands in the account runtime |
 | `fm-remote-job-reap-orphans.sh` | Stop remote job workers left running by a pruned code root, never one whose checkout still exists |
-| `fm-host-availability.sh` | On a remote host its owner lends: print whether it is lent right now, or ask it to stop lent work |
+| `fm-host-availability.sh` | On a remote host its owner lends: print whether it is lent right now, print its load, or ask it to stop lent work |
 | `fm-host-availability-lib.sh` | Shared lent-host contract: the state line, its reading rule, exit 69, and the parent's remembered answer |
+| [`fm-offload.sh`](../bin/fm-offload.sh) | Decide whether a new task runs here, goes to the lent second PC, or waits, and sample the load of both ([setup](configuration.md#offload-to-a-lent-pc-configoffload)) |
 | `fm-remote-doctor.sh`    | Check, and with `--fix` repair, one remote account's second-mate readiness (remote job worker, Herdr, Aqua launch agents or Linux services, PATH, and required tools) |
 | [`fm-backlog-handoff.sh`](../bin/fm-backlog-handoff.sh) | Move queued backlog items into a secondmate home; its header owns route-specific wake outcomes and retries |
 | `fm-backlog-receive.sh`  | Idempotently ingest one confined remote handoff outbox through tasks-axi             |

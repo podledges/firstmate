@@ -31,6 +31,16 @@ Do not add model-specific versions of that policy.
 Dispatch only on a backend that `fm-spawn` validates as spawn-capable; pass an explicit per-spawn `--backend` only under that exact task's own authority, never as later-task precedent (selection contract: [`docs/configuration.md`](../../../docs/configuration.md) "Runtime backend").
 A missing dependency, authentication failure, unsupported backend, or version refusal is a blocker; never silently retry on another backend.
 
+## Offload to the lent second PC
+
+This applies only when `config/offload` exists; the [`bin/fm-offload.sh` header](../../../bin/fm-offload.sh) owns eligibility, the rule, and every limit.
+At intake, before the first spawn, run `bin/fm-offload.sh record <task-id> eligible|never ...` with the reason; judge eligibility from the task itself, and record `never` when unsure.
+Then run `bin/fm-offload.sh route <task-id>` for the queued backlog item: exit 0 means the target second mate now owns it, so do not spawn it here; exit 3 means spawn it here; exit 75 means leave it queued and try again at the next heartbeat or teardown.
+The spawn asks the same question again, so a `deferred:` line from `fm-spawn` is answered the same way.
+The handed-off item must stand alone, because the other PC sees only the backlog item and GitHub: put the captain's intent and the build instructions in its body first.
+On a `check: offload-preempted` wake, start again here only the named work that is urgent, from its last pushed commit, under a new task id and with `FM_OFFLOAD=off` if this PC is loaded, and leave the rest frozen.
+On `check: offload-resumed`, tell that second mate to stop its copy of anything you started again.
+
 ## Dispatch and supervision handoff
 
 Spawn only through `bin/fm-spawn.sh` after the profile and backend checks above.

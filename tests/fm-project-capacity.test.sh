@@ -550,10 +550,55 @@ test_batch_reports_a_deferred_pair() {
   write_live "$home" live-a "$case_dir/project"
   out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" "task-c=$case_dir/project" --mode no-mistakes --yolo off) || rc=$?
   expect_code "$DEFER_EXIT" "$rc" "a batch whose only pair was deferred did not exit with the deferral status: $out"
-  assert_contains "$out" "batch: DEFERRED task-c ($case_dir/project) - its project is at capacity, so it stays queued" \
+  assert_contains "$out" "batch: DEFERRED task-c ($case_dir/project) - it stays queued for the reason above" \
     "the batch did not report the deferral"
   assert_not_contains "$out" "batch: FAILED" "the batch reported a deferral as a failure"
   pass "a batch reports a capacity deferral as deferred, not failed"
+}
+
+# The offload rule (bin/fm-offload.sh) is asked at the same point and defers the
+# same way. Its own decisions are covered in tests/fm-offload.test.sh.
+test_offload_answer_defers_or_admits() {
+  local case_dir home out rc=0 before worktrees now
+  case_dir=$(make_case offload task-c)
+  home="$case_dir/home"
+  mkdir -p "$case_dir/proc" "$home/state/offload"
+  export FM_OFFLOAD_PROC_ROOT="$case_dir/proc"
+  printf 'target=lab\n' > "$home/config/offload"
+  printf 'eligibility=eligible\nload=heavy\nbatch=0\nreason=tests\n' > "$home/data/task-c/offload"
+  printf 'MemAvailable: 9437184 kB\n' > "$case_dir/proc/meminfo"
+  now=$(date +%s)
+  printf '%s\n' "at=$((now + 20))" result=ok effective=open reason=ok mem_available_kib=12582912 load1=1 ids= \
+    > "$home/state/offload/remote"
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a task that belongs on the lent PC was not deferred: $out"
+  assert_contains "$out" "bin/fm-offload.sh route task-c" "the deferral did not say how to send the task"
+  assert_nothing_created "$case_dir" "$home" task-c "$before" "$worktrees"
+
+  printf 'MemAvailable: 1048576 kB\n' > "$case_dir/proc/meminfo"
+  printf 'eligibility=never\nload=heavy\nbatch=0\nreason=needs Nix\n' > "$home/data/task-c/offload"
+  rc=0
+  out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a critically loaded PC admitted a worker: $out"
+  assert_contains "$out" "critically loaded" "the hold did not name its reason"
+  assert_nothing_created "$case_dir" "$home" task-c "$before" "$worktrees"
+
+  printf 'MemAvailable: 31457280 kB\n' > "$case_dir/proc/meminfo"
+  rc=0
+  out=$(spawn_ship "$case_dir" task-c) || rc=$?
+  expect_code 0 "$rc" "a PC with room refused a worker: $out"
+  assert_grep 'offload_load=heavy' "$home/state/task-c.meta" "the task record does not carry the recorded load"
+
+  case_dir=$(make_case offload-broken task-c)
+  printf 'nonsense\n' > "$case_dir/home/config/offload"
+  rc=0
+  out=$(spawn_ship "$case_dir" task-c) || rc=$?
+  expect_code 0 "$rc" "a broken offload config stopped a spawn: $out"
+  assert_contains "$out" "the offload check failed" "a broken offload config was not reported"
+  unset FM_OFFLOAD_PROC_ROOT
+  pass "a spawn defers for the lent PC or critical load, and a broken check only warns"
 }
 
 # Orca owns its own worktrees and never takes the Treehouse allocation lock, so
@@ -639,4 +684,5 @@ test_concurrent_spawns_cannot_both_take_the_last_place
 test_failed_spawn_after_admission_holds_no_place
 test_unreadable_declaration_refuses_every_spawn
 test_batch_reports_a_deferred_pair
+test_offload_answer_defers_or_admits
 test_orca_spawn_is_admitted_under_the_shared_project_lock

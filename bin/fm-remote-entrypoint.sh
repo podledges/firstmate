@@ -16,8 +16,8 @@
 #
 # A host its owner lends publishes an availability state, and this entrypoint
 # reads it before running anything, the doctor included. While the host is not
-# open only fm-host-availability.sh status and yield run; every other command is
-# refused with exit 69. bin/fm-host-availability-lib.sh owns the state, the
+# open only fm-host-availability.sh status, yield, and load run; every other
+# command is refused with exit 69. bin/fm-host-availability-lib.sh owns the state, the
 # reading rule, and what a refusal or a mid-command close reports. A host with no
 # availability link is not gated.
 #
@@ -172,7 +172,7 @@ case "$COMMAND" in fm-*.sh) ;; *) die "command is outside the fm-*.sh namespace:
 case "$COMMAND" in */*|*..*) die "command contains a path or traversal: $COMMAND" ;; esac
 HOST_AVAILABILITY_QUERY=0
 if [ "$COMMAND" = fm-host-availability.sh ] && [ "${#ARGV[@]}" -eq 2 ]; then
-  case "${ARGV[1]}" in status|yield) HOST_AVAILABILITY_QUERY=1 ;; esac
+  case "${ARGV[1]}" in status|yield|load) HOST_AVAILABILITY_QUERY=1 ;; esac
 fi
 if [ "$HOST_AVAILABILITY_QUERY" -eq 1 ]; then
   # Answered from this entrypoint's own checkout, ahead of every check that
@@ -180,7 +180,7 @@ if [ "$HOST_AVAILABILITY_QUERY" -eq 1 ]; then
   unset HOME
   ACCOUNT_HOME=$(CDPATH='' cd ~ 2>/dev/null && pwd -P) || die "cannot resolve the remote account home"
   fm_remote_job_compose_operator_path "$ACCOUNT_HOME" >/dev/null
-  QUERY_ENV=(/usr/bin/env -i "PATH=$FM_REMOTE_JOB_OPERATOR_PATH" "HOME=$ACCOUNT_HOME")
+  QUERY_ENV=(/usr/bin/env -i "PATH=$FM_REMOTE_JOB_OPERATOR_PATH" "HOME=$ACCOUNT_HOME" "FM_HOME=$HOME_PATH")
   for name in FM_HOST_AVAILABILITY_LINK FM_HOST_YIELD_HOOK; do
     [ -z "${!name:-}" ] || QUERY_ENV+=("$name=${!name}")
   done
