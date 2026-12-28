@@ -36,7 +36,9 @@ A missing dependency, authentication failure, unsupported backend, or version re
 This applies only when `config/offload` exists; the [`bin/fm-offload.sh` header](../../../bin/fm-offload.sh) owns eligibility, the rule, and every limit.
 At intake, before the first spawn, run `bin/fm-offload.sh record <task-id> eligible|never ...` with the reason; judge eligibility from the task itself, and record `never` when unsure.
 Then run `bin/fm-offload.sh route <task-id>` for the queued backlog item: exit 0 means the target second mate now owns it, so do not spawn it here; exit 3 means spawn it here; exit 75 means leave it queued and try again at the next heartbeat or teardown.
-The spawn asks the same question again, so a `deferred:` line from `fm-spawn` is answered the same way.
+The spawn asks that same offload question before this machine's project-capacity check, so a full local place cannot hide a route.
+Follow a `deferred:` line that tells you to route.
+A hold or a full local place leaves the item queued.
 The handed-off item must stand alone, because the other PC sees only the backlog item and GitHub: put the captain's intent and the build instructions in its body first.
 On a `check: offload-preempted` wake, start again here only the named work that is urgent, from its last pushed commit, under a new task id and with `FM_OFFLOAD=off` if this PC is loaded, and leave the rest frozen.
 On `check: offload-resumed`, tell that second mate to stop its copy of anything you started again.
