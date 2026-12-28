@@ -52,8 +52,10 @@
 # own 60 s average; swap-in is the rate over swap_window_secs. Offload mode
 # starts when any *_enter limit is crossed and ends once every reading has been
 # past its *_exit limit for calm_secs without a break. Each heavy worker started
-# in the last window_secs reserves reserve_gib. A reading this kernel does not
-# provide is ignored.
+# in the last window_secs reserves reserve_gib against those enter/exit memory
+# limits only. Critical pressure is raw MemAvailable below critical_mem_gib or
+# memory pressure above critical_psi_mem, without the reserve. A reading this
+# kernel does not provide is ignored.
 #
 # SAMPLING: bin/fm-watch.sh keeps one detached "sampler" running while
 # config/offload exists. It reads this PC every 5 s and the target every 10 s
@@ -243,10 +245,11 @@ evaluate() {
       if (pc == "") pc = "-"
       calm = 1; why = critical = ""
       if (nm) {
-        mem = median(mems, nm) - reserve * each
+        raw = median(mems, nm)
+        mem = raw - reserve * each
         if (mem < mem_in + 0) trip(sprintf("memory available %.1f GiB", mem))
         if (mem <= mem_out + 0) calm = 0
-        if (mem < crit_mem + 0) critical = sprintf("only %.1f GiB memory available", mem)
+        if (raw < crit_mem + 0) critical = sprintf("only %.1f GiB memory available", raw)
       }
       if (nl) {
         load = median(loads, nl)

@@ -166,6 +166,17 @@ expect "critical, target closed" hold 'not lent'
 pc 30 2 25.1 0 0; expect "critical memory pressure" hold 'memory pressure 25%'
 pc 6 2 0 0 0; expect "6 GiB is not critical" main 'not lent'
 
+new_home; off probe; eligible; pc 7 2 0 0 0
+worker fresh heavy "spawn_gen=s$((T0 - 10)).1.1"
+expect "7 GiB with a 2 GiB reserve still offloads on the enter limit" offload 'memory available 5.0 GiB'
+assert_not_contains "$(off decide t1)" "critically loaded" "a reserved 5 GiB was treated as critical"
+off record t1 never --reason 'needs USB' >/dev/null
+expect "7 GiB with a 2 GiB reserve is not a critical hold" main 'needs USB'
+pc 5.9 2 0 0 0
+expect "raw 5.9 GiB holds even when a reserve is also in force" hold 'must run here'
+eligible; remote open ok 12 1; off probe
+expect "raw 5.9 GiB offloads as critical even with a reserve" offload 'critically loaded'
+
 new_home; remote open ok 12 1 x; off probe; eligible
 worker h1 heavy; expect "one heavy, not batch" main 'has room'
 eligible --batch; expect "batch, one heavy" main 'has room'

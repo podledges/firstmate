@@ -556,8 +556,8 @@ test_batch_reports_a_deferred_pair() {
   pass "a batch reports a capacity deferral as deferred, not failed"
 }
 
-# The offload rule (bin/fm-offload.sh) is asked at the same point and defers the
-# same way. Its own decisions are covered in tests/fm-offload.test.sh.
+# The offload rule (bin/fm-offload.sh) is asked first and defers the same way.
+# Its own decisions are covered in tests/fm-offload.test.sh.
 test_offload_answer_defers_or_admits() {
   local case_dir home out rc=0 before worktrees now
   case_dir=$(make_case offload task-c)
@@ -599,6 +599,46 @@ test_offload_answer_defers_or_admits() {
   assert_contains "$out" "the offload check failed" "a broken offload config was not reported"
   unset FM_OFFLOAD_PROC_ROOT
   pass "a spawn defers for the lent PC or critical load, and a broken check only warns"
+}
+
+# A full local project-capacity place must not hide a route to the lent PC.
+# Offload is asked first; only a "main" answer runs the local capacity check.
+test_offload_beats_local_capacity() {
+  local case_dir home out rc=0 before worktrees now
+  case_dir=$(make_case offload-over-capacity task-c task-d)
+  home="$case_dir/home"
+  mkdir -p "$case_dir/proc" "$home/state/offload"
+  export FM_OFFLOAD_PROC_ROOT="$case_dir/proc"
+  declare_capacity "$home" "project 1"
+  write_live "$home" live-a "$case_dir/project"
+  printf 'target=lab\n' > "$home/config/offload"
+  printf 'eligibility=eligible\nload=heavy\nbatch=0\nreason=tests\n' > "$home/data/task-c/offload"
+  printf 'MemAvailable: 9437184 kB\n' > "$case_dir/proc/meminfo"
+  now=$(date +%s)
+  printf '%s\n' "at=$((now + 20))" result=ok effective=open reason=ok mem_available_kib=12582912 load1=1 ids= \
+    > "$home/state/offload/remote"
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a full local cap hid the lent-PC route: $out"
+  assert_contains "$out" "bin/fm-offload.sh route task-c" "the deferral did not say how to send the task"
+  assert_not_contains "$out" "admits 1 worker(s) at once on this machine" \
+    "a full local cap was reported instead of the lent-PC route"
+  assert_nothing_created "$case_dir" "$home" task-c "$before" "$worktrees"
+
+  printf 'MemAvailable: 31457280 kB\n' > "$case_dir/proc/meminfo"
+  printf 'eligibility=eligible\nload=heavy\nbatch=0\nreason=tests\n' > "$home/data/task-d/offload"
+  rc=0
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(spawn_ship "$case_dir" task-d "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a task that stays here was not capped: $out"
+  assert_contains "$out" "admits 1 worker(s) at once on this machine ($home/config/project-capacity) and 1 already hold a place (live-a)" \
+    "the local cap did not defer a task that stays here"
+  assert_not_contains "$out" "bin/fm-offload.sh route task-d" "a task that stays here was sent to the lent PC"
+  assert_nothing_created "$case_dir" "$home" task-d "$before" "$worktrees"
+  unset FM_OFFLOAD_PROC_ROOT
+  pass "a full local cap still sends eligible work away, and still defers work that stays"
 }
 
 # Orca owns its own worktrees and never takes the Treehouse allocation lock, so
@@ -685,4 +725,5 @@ test_failed_spawn_after_admission_holds_no_place
 test_unreadable_declaration_refuses_every_spawn
 test_batch_reports_a_deferred_pair
 test_offload_answer_defers_or_admits
+test_offload_beats_local_capacity
 test_orca_spawn_is_admitted_under_the_shared_project_lock
