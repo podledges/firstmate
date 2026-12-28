@@ -193,8 +193,11 @@ pass "critical pressure holds, and batch work and the tie-break follow the heavy
 # A copy of bin/ whose handoff is a stub, because the real one needs a live route.
 mkdir -p "$TMP_ROOT/copy"
 cp -R "$ROOT/bin" "$TMP_ROOT/copy/bin"
-printf '#!/usr/bin/env bash\necho "$*" >> "%s"\nexit "$(cat "%s")"\n' "$TMP_ROOT/handoff.log" "$TMP_ROOT/handoff.rc" \
-  > "$TMP_ROOT/copy/bin/fm-backlog-handoff.sh"
+cat > "$TMP_ROOT/copy/bin/fm-backlog-handoff.sh" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >> "$TMP_ROOT/handoff.log"
+exit "\$(cat "$TMP_ROOT/handoff.rc")"
+EOF
 routes() { local rc=0; off route t1 > /dev/null || rc=$?; expect_code "$2" "$rc" "$1"; }
 new_home; off probe; eligible; printf 0 > "$TMP_ROOT/handoff.rc"
 OFFLOAD="$TMP_ROOT/copy/bin/fm-offload.sh"
