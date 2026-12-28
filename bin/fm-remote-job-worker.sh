@@ -2,7 +2,7 @@
 # Long-lived per-account worker for remote fm-on jobs.
 #
 # This process is launched by the Firstmate-owned dev.firstmate.remote-job
-# LaunchAgent on macOS and by firstmate-remote-job.service on Linux, where it
+# LaunchAgent on macOS and by the account's worker service on Linux, where it
 # runs the serving loop under its own restart supervisor. It claims only
 # complete 0700 records staged by fm-remote-job-lib.sh under the fixed account
 # queue, refuses symlinks and malformed records, and executes only a tracked

@@ -82,8 +82,8 @@ Each such command takes these steps:
 On macOS the worker is `dev.firstmate.remote-job`, an Aqua-scoped LaunchAgent at `~/Library/LaunchAgents/dev.firstmate.remote-job.plist` with logs under `~/Library/Logs/`.
 After that bootstrap, every other non-doctor `fm-on.sh` target runs through that worker in the remote account's GUI session.
 It never runs in the SSH process or a Herdr pane.
-Linux uses the same queue and worker protocol without the Aqua-session requirement, and runs the worker as the systemd service `firstmate-remote-job.service`.
-[Linux services](#linux-services) covers who owns that service.
+Linux uses the same queue and worker protocol without the Aqua-session requirement, and runs the worker as a systemd service.
+[Linux services](#linux-services) covers its name and who owns it.
 The [`fm-remote-job-worker.sh` header](../bin/fm-remote-job-worker.sh) owns dispatch cadence and the quiet-scan latency for work arriving after its post-activity burst.
 Active-command and result waits use a separate sampling interval; the [`fm-remote-job-lib.sh` header](../bin/fm-remote-job-lib.sh) owns its defaults, overrides, and completion, cancellation, and timeout latency contract.
 
@@ -293,8 +293,10 @@ The guard's header owns the decision table, and [`bin/fm-remote-herdr-owner-lib.
 
 On Linux the worker and the `fm-remote` Herdr server are two systemd services, so both come back by themselves after the host or its WSL restarts:
 
-- `firstmate-remote-job.service`.
-- `firstmate-herdr-fm-remote.service`.
+| Service | Plain name | Per-account name |
+| --- | --- | --- |
+| Worker | `firstmate-remote-job.service` | `firstmate-remote-job-<account>.service` |
+| Herdr server | `firstmate-herdr-fm-remote.service` | `firstmate-herdr-fm-remote-<account>.service` |
 
 A Linux host therefore needs systemd.
 Who owns them depends on the host:
@@ -304,12 +306,18 @@ Who owns them depends on the host:
 | Declares them as system units that run as the remote account | Starts and restarts them with `sudo -n systemctl start\|restart <unit>`, and never writes them. |
 | Any other Linux host | Writes and enables them as user units under `~/.config/systemd/user/`. |
 
+System unit names are unique per host, so only one account can have the plain names.
+To serve a second account on the same host, declare its units under the per-account names, where `<account>` is its login name.
+Firstmate looks for a system unit under the per-account name first, then under the plain name, and ignores one whose `User=` is another account.
+Declare only one form for each account, because Firstmate uses only the per-account units when both run as it.
+User units always have the plain names.
+
 A host that declares the units must start them at boot and let the account run those `sudo` commands for each unit without a password.
 On a [lent host](#lent-hosts), [Lending is the owner's switch](#lending-is-the-owners-switch) limits that right.
 A declared unit counts as starting at boot when it is `enabled`, or when it is `static`, `generated`, or `linked` and another unit wants or requires it.
 The worker unit must run `bin/fm-remote-job-worker.sh` from the route's `root:`.
 
-A user unit of the same name left from before the host declared the units is a `fixable:` gap, and `--fix` disables, stops, and removes it.
+A user unit that Firstmate wrote before the host declared the units is a `fixable:` gap, and `--fix` disables, stops, and removes it.
 A symlinked user unit file is never touched and stays a `human:` gap.
 
 Any command that finds the `fm-remote` server stopped starts its service and waits for it, and never starts a server of its own.
@@ -693,8 +701,9 @@ Keep it that way when setting up a lent host:
 
 - The guarantee comes from the host: its own mode service identifies the calling account and refuses a request to lend from the account the primary logs in as, and that account has no `sudo` beyond the exception below.
   A key-level command restriction is not part of this design.
-- The one exception is for a host that declares the [Linux services](#linux-services) as system units: the account may run `systemctl start`, `systemctl restart` and, if the host grants it, `systemctl stop` of exactly `firstmate-remote-job.service` and `firstmate-herdr-fm-remote.service`.
-  The grant must list those exact commands and nothing wider, because a wider one could change the lending state.
+- The one exception is for a host that declares the [Linux services](#linux-services) as system units: the account may run `systemctl start`, `systemctl restart` and, if the host grants it, `systemctl stop` of exactly the two units that run as it.
+  Those are `firstmate-remote-job.service` and `firstmate-herdr-fm-remote.service`, or `firstmate-remote-job-<account>.service` and `firstmate-herdr-fm-remote-<account>.service` with the account's own name written out.
+  The grant must list those exact commands and nothing wider: no wildcard and no other account's units, because a wider one could change the lending state or stop another account's work.
   Both declared units must themselves refuse to run while the host is not lent.
 - Never store on the primary a credential that can turn lending on, such as the token of the owner's own remote control for that host.
 
@@ -790,7 +799,7 @@ The portable tests use these pieces:
 - A controlled account fixture for the readiness gate.
 
 [`fm-remote-job-launchagent.test.sh`](../tests/fm-remote-job-launchagent.test.sh) exercises the real worker with stubbed asynchronous `launchctl`, covering slow claim sweeps, missing readiness recovery during a sweep, stale readiness without reload, concurrent repair, untracked owners, interrupted repairs, and asynchronous service removal before bootstrap.
-[`fm-remote-job-service.test.sh`](../tests/fm-remote-job-service.test.sh) exercises the real doctor and worker against a stand-in systemd, covering declared system units, user units, missing lingering, refused and skipped starts, processes outside their service, and a host without `/bin/ps`.
+[`fm-remote-job-service.test.sh`](../tests/fm-remote-job-service.test.sh) exercises the real doctor and worker against a stand-in systemd, covering declared system units under plain and per-account names, user units, missing lingering, refused and skipped starts, processes outside their service, and a host without `/bin/ps`.
 The lifecycle test covers seeding a registered project that this machine has never cloned.
 It asserts that the local project tree is unchanged afterwards.
 It carries Bitbucket, self-hosted, and scp-like origins through to the remote clone.

@@ -18,6 +18,8 @@ TMP_ROOT=$(fm_test_tmproot fm-remote-job-service)
 TMP_ROOT=$(cd "$TMP_ROOT" && pwd -P)
 JOB=firstmate-remote-job.service
 HERDR=firstmate-herdr-fm-remote.service
+MY_JOB="firstmate-remote-job-$(id -un).service"
+MY_HERDR="firstmate-herdr-fm-remote-$(id -un).service"
 CASE_N=0
 
 stop_case() {
@@ -78,6 +80,7 @@ case "$verb" in
       for pulled in static linked; do
         [ ! -f "$state.$pulled" ] || { enabled=$pulled wanted=$(cat "$state.$pulled"); }
       done
+      [ ! -f "$state.masked" ] || load=masked user='' enabled=masked
     elif [ "$scope" = user ] && [ -f "$HOME/.config/systemd/user/$unit" ]; then
       load=loaded enabled=disabled
       [ ! -f "$state.enabled" ] || enabled=enabled
@@ -115,7 +118,7 @@ case "$verb" in
     [ ! -f "$state.condition" ] || exit 0
     set -m
     case "$unit" in
-      firstmate-remote-job.service) program=(env FM_ROOT_OVERRIDE="$TEST_REPO" "$TEST_REPO/bin/fm-remote-job-worker.sh") ;;
+      firstmate-remote-job*.service) program=(env FM_ROOT_OVERRIDE="$TEST_REPO" "$TEST_REPO/bin/fm-remote-job-worker.sh") ;;
       *) program=(herdr server --session fm-remote) ;;
     esac
     [ ! -L "${FAKE%/systemd}/ln" ] || export FAKE_SOCKET_DIR="${FAKE%/systemd}/ln"
@@ -190,6 +193,11 @@ declare_system_units() { # <account>
   printf '%s\n' "$1" > "$FAKE/system-$HERDR.declared"
 }
 
+declare_account_units() { # <account>; under the names that carry this account
+  printf '%s\n' "$1" > "$FAKE/system-$MY_JOB.declared"
+  printf '%s\n' "$1" > "$FAKE/system-$MY_HERDR.declared"
+}
+
 stray() { # <command...>; starts it as this account, outside any service
   set -m
   in_account "$@" < /dev/null >> "$C/stray.log" 2>&1 &
@@ -210,7 +218,7 @@ assert_contains "$OUT" "fix remote-job-worker=applied: installed or reloaded the
 assert_contains "$OUT" "check remote-job-worker-loaded=ok: the system unit $JOB runs the worker" "the worker is not the unit's"
 assert_grep "sudo systemctl restart $JOB" "$LOG" "the worker unit was not restarted through sudo -n"
 assert_grep "sudo systemctl restart $HERDR" "$LOG" "the Herdr unit was not restarted through sudo -n"
-assert_no_grep '^user ' "$LOG" "user units were touched on a host that declares system units"
+! grep -q '^user ' "$LOG" || fail "user units were touched on a host that declares system units: $(cat "$LOG")"
 assert_absent "$UNITS" "user units were written on a host that declares system units"
 : > "$LOG"
 doctor 0 --fix
@@ -335,6 +343,97 @@ printf 'firstmate.target\n' > "$FAKE/system-$HERDR.linked"
 doctor 0
 pass "a linked system unit counts as starting at boot only when another unit pulls it in"
 
+# --- per-account names, for a second account on one host ---------------------
+
+# Every path that resolves a unit uses the per-account names, and nothing else.
+assert_account_units_serve() { # <what is declared>
+  local out
+  doctor 0 --fix
+  assert_contains "$OUT" 'check lingering=skip: this host declares' "$1: declared units still required lingering"
+  assert_contains "$OUT" "check remote-job-worker=ok: this host declares the system unit $MY_JOB" "$1: the worker unit was not found"
+  assert_contains "$OUT" "check remote-job-worker-loaded=ok: the system unit $MY_JOB runs the worker" "$1: the worker is not the unit's"
+  assert_contains "$OUT" "check herdr-service=ok: this host declares the system unit $MY_HERDR" "$1: the Herdr unit was not found"
+  assert_contains "$OUT" "fix herdr-service=applied: session fm-remote runs under the system unit $MY_HERDR" "$1: the Herdr repair named another unit"
+  assert_grep "sudo systemctl restart $MY_JOB" "$LOG" "$1: the worker unit was not restarted through sudo -n"
+  assert_grep "sudo systemctl restart $MY_HERDR" "$LOG" "$1: the Herdr unit was not restarted through sudo -n"
+
+  kill -KILL -- "-$(cat "$FAKE/system-$MY_JOB.pid")"
+  rm -f "$A/.firstmate/remote-job/worker.ready"
+  ensure > "$LOG.ensure" || fail "$1: an ordinary command could not restart the worker's unit: $(cat "$LOG.ensure")"
+  [ "$(grep -cF "sudo systemctl restart $MY_JOB" "$LOG")" -eq 2 ] || fail "$1: an ordinary command started the worker some other way: $(cat "$LOG")"
+
+  seed_endpoint
+  kill -KILL -- "-$(cat "$FAKE/system-$MY_HERDR.pid")"
+  out=$(capture_job) || fail "$1: a capture with the Herdr unit stopped failed: $out"
+  assert_grep "sudo systemctl start $MY_HERDR" "$LOG" "$1: a worker job did not start the Herdr unit"
+
+  assert_no_grep "$JOB" "$LOG" "$1: the default worker unit was touched"
+  assert_no_grep "$HERDR" "$LOG" "$1: the default Herdr unit was touched"
+  ! grep -q '^user ' "$LOG" || fail "$1: user units were touched: $(cat "$LOG")"
+  assert_absent "$UNITS" "$1: user units were written"
+}
+
+new_case
+printf 'no\n' > "$FAKE/linger"
+touch "$FAKE/no-user-manager"
+declare_account_units "$(id -un)"
+assert_account_units_serve "per-account names only"
+pass "system units under per-account names serve an account without lingering or a user manager"
+
+new_case
+printf 'no\n' > "$FAKE/linger"
+touch "$FAKE/no-user-manager"
+declare_system_units somebody-else
+declare_account_units "$(id -un)"
+assert_account_units_serve "default names owned by another account"
+pass "a second account runs its own units beside the account that has the default names"
+
+new_case
+declare_system_units "$(id -un)"
+declare_account_units "$(id -un)"
+assert_account_units_serve "both names for this account"
+pass "per-account names win when both forms run as this account"
+
+new_case
+declare_system_units "$(id -un)"
+declare_account_units somebody-else
+doctor 0 --fix
+assert_contains "$OUT" "check remote-job-worker-loaded=ok: the system unit $JOB runs the worker" "the default worker unit was not used"
+assert_contains "$OUT" "check herdr-service=ok: this host declares the system unit $HERDR" "the default Herdr unit was not used"
+assert_no_grep "$MY_JOB" "$LOG" "another account's worker unit was touched"
+assert_no_grep "$MY_HERDR" "$LOG" "another account's Herdr unit was touched"
+rm -f "$FAKE/system-$JOB.declared" "$FAKE/system-$HERDR.declared"
+printf 'no\n' > "$FAKE/linger"
+doctor 1
+assert_contains "$OUT" 'check lingering=human: lingering is off' "another account's units were taken for this account's"
+assert_contains "$OUT" "or declare $MY_JOB and $MY_HERDR there as system units that run as $(id -un)" "the gap did not name units this account can always have"
+pass "a per-account unit that runs as another account is ignored"
+
+new_case
+declare_account_units "$(id -un)"
+touch "$FAKE/system-$MY_HERDR.masked"
+doctor 1 --fix
+assert_contains "$OUT" "check herdr-service=human: this host's system unit $MY_HERDR cannot be used (masked)" "an unusable per-account unit was passed over"
+assert_absent "$UNITS" "a user unit was written beside an unusable per-account unit"
+pass "a per-account unit systemd cannot use is reported, not replaced"
+
+new_case
+doctor 0 --fix
+declare_account_units "$(id -un)"
+: > "$LOG"
+doctor 1
+assert_contains "$OUT" "check remote-job-worker=fixable: the user unit $JOB would start beside the system unit $MY_JOB" "a replaced worker unit passed"
+assert_contains "$OUT" "check herdr-service=fixable: the user unit $HERDR would start beside the system unit $MY_HERDR" "a replaced Herdr unit passed"
+[ ! -s "$LOG" ] || fail "a read-only doctor run changed a service: $(cat "$LOG")"
+doctor 0 --fix
+for unit in "$JOB" "$HERDR"; do
+  assert_grep "user stop $unit" "$LOG" "the replaced user unit $unit was not stopped"
+  assert_absent "$UNITS/$unit" "the replaced user unit $unit was not removed"
+  assert_absent "$UNITS/default.target.wants/$unit" "the replaced user unit $unit is still enabled"
+done
+assert_contains "$OUT" "check remote-job-worker-loaded=ok: the system unit $MY_JOB runs the worker" "the worker was not moved into the per-account unit"
+pass "--fix removes the user units that per-account system units replace"
+
 # --- user units a system unit replaces ---------------------------------------
 
 new_case
@@ -429,7 +528,7 @@ doctor 1 --fix
 for check in remote-job-worker remote-job-worker-loaded remote-job-probe herdr-service herdr-server; do
   assert_contains "$OUT" "check $check=human:" "$check offered a repair through a symlinked user unit"
 done
-assert_contains "$OUT" "action: herdr-service: remove the symlink $UNITS/$HERDR where it is managed, or declare $HERDR as a system unit" \
+assert_contains "$OUT" "action: herdr-service: remove the symlink $UNITS/$HERDR where it is managed, or declare $MY_HERDR as a system unit" \
   "the symlinked unit gap named no step"
 [ ! -s "$LOG" ] || fail "a symlinked user unit was acted on: $(cat "$LOG")"
 [ -L "$UNITS/$JOB" ] || fail "--fix replaced the symlinked worker unit"

@@ -88,16 +88,21 @@
 #
 # On Linux the worker and the fm-remote Herdr server are two systemd services,
 # firstmate-remote-job.service and firstmate-herdr-fm-remote.service, so both
-# come back by themselves after the host restarts. fm_remote_service_select
-# picks who runs a unit:
-#   system    the host declares it as a system unit for this account. Firstmate
-#             never writes it, and starts or restarts it with `sudo -n systemctl
+# come back by themselves after the host restarts. System unit names are unique
+# per host, so a host that serves several accounts declares each one's units
+# with the account in the name: firstmate-remote-job-<account>.service and
+# firstmate-herdr-fm-remote-<account>.service. fm_remote_service_select picks
+# the unit and who runs it, per service:
+#   system    the host declares it as a system unit whose User= is this account,
+#             under the per-account name or else the plain one. Firstmate never
+#             writes it, and starts or restarts it with `sudo -n systemctl
 #             start|restart <unit>`, so the account needs those rights without a
 #             password.
 #   user      any other host. Firstmate writes and enables the unit under
-#             ~/.config/systemd/user. The account must have lingering on, or the
-#             unit would stop at logout and not start at boot; without it the
-#             start is refused, never replaced by a detached process.
+#             ~/.config/systemd/user, always under the plain name. The account
+#             must have lingering on, or the unit would stop at logout and not
+#             start at boot; without it the start is refused, never replaced by
+#             a detached process.
 #   detached  FM_REMOTE_JOB_STATE_ROOT names an isolated test queue, which no
 #             account service serves. Only then is the worker a plain detached
 #             process.
@@ -1484,20 +1489,30 @@ fm_remote_service_load() { # <system|user> <unit>
     -p WantedBy -p RequiredBy "$2" 2>/dev/null)
 }
 
-# Set FM_REMOTE_SERVICE_SCOPE as the header describes, and load the unit there.
-# A system unit that runs as another account is not this account's service.
+# The system unit name that only this account uses, for a plain unit name.
+fm_remote_service_account_unit() { # <unit>
+  printf '%s-%s.service\n' "${1%.service}" "$(id -un)"
+}
+
+# Set FM_REMOTE_SERVICE_SCOPE and FM_REMOTE_SERVICE_UNIT for a plain unit name
+# as the header describes, and load that unit. A system unit that runs as
+# another account is not this account's service.
 fm_remote_service_select() { # <account-home> <unit>
-  local account_home=$1 unit=$2
+  local account_home=$1 unit=$2 candidate
   FM_REMOTE_SERVICE_SCOPE=detached
+  FM_REMOTE_SERVICE_UNIT=$unit
   [ -z "${FM_REMOTE_JOB_STATE_ROOT:-}" ] || return 0
   fm_remote_job_compose_operator_path "$account_home" >/dev/null
   FM_REMOTE_SERVICE_SCOPE=system
-  fm_remote_service_load system "$unit"
-  case "$FM_REMOTE_SERVICE_LOAD" in
-    ''|not-found) ;;
-    loaded) [ "${FM_REMOTE_SERVICE_USER:-root}" != "$(id -un)" ] || return 0 ;;
-    *) return 0 ;;
-  esac
+  for candidate in "$(fm_remote_service_account_unit "$unit")" "$unit"; do
+    FM_REMOTE_SERVICE_UNIT=$candidate
+    fm_remote_service_load system "$candidate"
+    case "$FM_REMOTE_SERVICE_LOAD" in
+      ''|not-found) ;;
+      loaded) [ "${FM_REMOTE_SERVICE_USER:-root}" != "$(id -un)" ] || return 0 ;;
+      *) return 0 ;;
+    esac
+  done
   FM_REMOTE_SERVICE_SCOPE=user
   fm_remote_service_load user "$unit"
 }
@@ -1518,7 +1533,7 @@ fm_remote_service_user_gap() {
     linger=$("$loginctl_bin" show-user "$account" -p Linger --value 2>/dev/null) || linger=
   if [ "$linger" != yes ]; then
     FM_REMOTE_SERVICE_GAP="lingering is off for $account, so its services would stop at logout and not start at boot"
-    FM_REMOTE_SERVICE_GAP_ACTION="run 'sudo loginctl enable-linger $account' on that host, or declare $FM_REMOTE_JOB_UNIT and $FM_REMOTE_HERDR_UNIT there as system units that run as $account"
+    FM_REMOTE_SERVICE_GAP_ACTION="run 'sudo loginctl enable-linger $account' on that host, or declare $(fm_remote_service_account_unit "$FM_REMOTE_JOB_UNIT") and $(fm_remote_service_account_unit "$FM_REMOTE_HERDR_UNIT") there as system units that run as $account"
     return 0
   fi
   if ! fm_remote_service_ctl user show-environment >/dev/null 2>&1; then
@@ -1571,7 +1586,7 @@ fm_remote_service_install() { # <account-home> <unit> <text>
   local path tmp out
   path=$(fm_remote_service_unit_path "$1" "$2")
   if [ -L "$path" ]; then
-    FM_REMOTE_JOB_ERROR="$path is a symlink Firstmate did not create; remove it, or declare $2 as a system unit"
+    FM_REMOTE_JOB_ERROR="$path is a symlink Firstmate did not create; remove it, or declare $(fm_remote_service_account_unit "$2") as a system unit"
     return 1
   fi
   tmp="${path%/*}/.$2.tmp.${BASHPID:-$$}"
@@ -1629,20 +1644,20 @@ fm_remote_service_tracks() { # <pid>
   done
 }
 
-# Runs under the repair mutex, so state is read again here: another caller may
-# have just replaced the worker. A worker the unit is still starting gets its
-# startup wait, and a live current owner is never restarted for a stale
-# heartbeat, as with the LaunchAgent.
+# Repairs the unit fm_remote_service_select chose. Runs under the repair mutex,
+# so state is read again here: another caller may have just replaced the worker.
+# A worker the unit is still starting gets its startup wait, and a live current
+# owner is never restarted for a stale heartbeat, as with the LaunchAgent.
 fm_remote_job_repair_service() { # <remote-root> <account-home>
-  local root=$1 account_home=$2 scope=$FM_REMOTE_SERVICE_SCOPE text identity
-  fm_remote_service_load "$scope" "$FM_REMOTE_JOB_UNIT"
+  local root=$1 account_home=$2 scope=$FM_REMOTE_SERVICE_SCOPE unit=$FM_REMOTE_SERVICE_UNIT text identity
+  fm_remote_service_load "$scope" "$unit"
   if [ "$scope" = user ]; then
     text=$(fm_remote_job_render_unit "$root") || {
       FM_REMOTE_JOB_ERROR="the remote root cannot be embedded safely in a systemd unit: $root"
       return 1
     }
-    if ! fm_remote_service_contract_matches "$account_home" "$FM_REMOTE_JOB_UNIT" "$text"; then
-      fm_remote_service_install "$account_home" "$FM_REMOTE_JOB_UNIT" "$text" || return 1
+    if ! fm_remote_service_contract_matches "$account_home" "$unit" "$text"; then
+      fm_remote_service_install "$account_home" "$unit" "$text" || return 1
       FM_REMOTE_JOB_REPAIRED=1
     fi
   fi
@@ -1651,7 +1666,7 @@ fm_remote_job_repair_service() { # <remote-root> <account-home>
       # A worker from outside the unit holds the queue, and would make the
       # unit's own worker exit.
       fm_remote_job_stop_worker_tree "$FM_REMOTE_JOB_OWNER_PID" || {
-        FM_REMOTE_JOB_ERROR="a remote job worker outside $FM_REMOTE_JOB_UNIT did not stop safely"
+        FM_REMOTE_JOB_ERROR="a remote job worker outside $unit did not stop safely"
         return 1
       }
     elif [ "$FM_REMOTE_JOB_REPAIRED" -eq 0 ]; then
@@ -1665,10 +1680,10 @@ fm_remote_job_repair_service() { # <remote-root> <account-home>
   elif [ "$FM_REMOTE_JOB_REPAIRED" -eq 0 ] && [ "$FM_REMOTE_SERVICE_ACTIVE" = active ]; then
     fm_remote_job_wait_for_probe "$root" "$account_home" && return 0
   fi
-  fm_remote_service_restart "$scope" "$FM_REMOTE_JOB_UNIT" || return 1
+  fm_remote_service_restart "$scope" "$unit" || return 1
   FM_REMOTE_JOB_REPAIRED=1
   fm_remote_job_wait_for_probe "$root" "$account_home" && return 0
-  FM_REMOTE_JOB_ERROR="remote job worker did not report ready after startup: $(fm_remote_service_describe "$scope" "$FM_REMOTE_JOB_UNIT"); it must run $root/bin/fm-remote-job-worker.sh"
+  FM_REMOTE_JOB_ERROR="remote job worker did not report ready after startup: $(fm_remote_service_describe "$scope" "$unit"); it must run $root/bin/fm-remote-job-worker.sh"
   return 1
 }
 
