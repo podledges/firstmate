@@ -1,0 +1,48 @@
+=== real sampler start ===
+sampler-pid=2267042
+--- mode ---
+at=1798450276
+mode=normal
+calm_since=0
+--- remote ---
+at=1798450276
+result=ok
+effective=open
+reason=ok
+mem_available_kib=12582912
+load1=1
+ids=
+down_since=0
+preempted=
+--- status while sampler running ---
+mode: normal
+this PC: memory 30.0 GiB, load 2.00, memory pressure 0.00%, cpu pressure 0.00%, swap-in - MiB/s, heavy workers 0 (0 builds)
+lab3080: available, load 1, 0 workers
+mem_enter_gib=12
+mem_exit_gib=16
+load_enter_per_core=0.80
+load_exit_per_core=0.60
+psi_mem_enter=10
+psi_mem_exit=3
+psi_cpu_enter=25
+psi_cpu_exit=10
+swapin_enter_mib=10
+swapin_exit_mib=1
+critical_mem_gib=6
+critical_psi_mem=25
+window_secs=30
+calm_secs=60
+swap_window_secs=15
+reserve_gib=2
+remote_min_mem_gib=5
+remote_max_load=9.0
+remote_max_workers=3
+stale_secs=30
+remote_idle_load=2
+remote_idle_mem_gib=10
+proactive_heavy=2
+routed_grace_secs=900
+preempt_secs=180
+max_ram_gib=12
+max_vram_gib=10
+sampler-exited-with-config

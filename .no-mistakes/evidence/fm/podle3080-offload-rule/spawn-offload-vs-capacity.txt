@@ -1,0 +1,17 @@
+=== spawn eligible under load + full local cap → offload deferred ===
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fm-lab.w57zyA
+deferred: task task-c was not launched here - offload: to lab3080, this PC is loaded (memory available 9.0 GiB); send its queued backlog item there with bin/fm-offload.sh route task-c
+spawn-task-c-rc=75
+task-c.meta present? no
+
+=== spawn eligible with room + full local cap → capacity deferred ===
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fm-lab.w57zyA
+offload check: main: this PC has room
+deferred: project project admits 1 worker(s) at once on this machine (/tmp/fm-lab.w57zyA/config/project-capacity) and 1 already hold a place (live-a); task task-d was not launched and its backlog item stays queued - dispatch it again once one of them records its ready PR or is cleaned up
+spawn-task-d-rc=75
+task-d.meta present? no
+
+=== FM_OFFLOAD=off under load + full cap → still capacity deferred, not routed ===
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fm-lab.w57zyA
+deferred: project project admits 1 worker(s) at once on this machine (/tmp/fm-lab.w57zyA/config/project-capacity) and 1 already hold a place (live-a); task task-c was not launched and its backlog item stays queued - dispatch it again once one of them records its ready PR or is cleaned up
+spawn-task-c-off-rc=75

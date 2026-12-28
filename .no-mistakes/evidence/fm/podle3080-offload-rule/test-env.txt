@@ -1,0 +1,7 @@
+FM_TEST_BASE_PATH=/bin:/etc/profiles/per-user/podles/bin:/run/current-system/sw/bin:~/.nix-profile/bin
+tasks-axi=~/.npm-global/bin/tasks-axi 0.2.6
+node=/etc/profiles/per-user/podles/bin/node v24.19.0
+pwd={run-worktree}
+npm_config_cache=/tmp/fm-npm-cache.RQNZqd
+FM_HOME=/tmp/fm-test-home.4mxkIZ
+focused-tests-exit=0

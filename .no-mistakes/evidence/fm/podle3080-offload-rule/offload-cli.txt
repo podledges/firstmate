@@ -1,0 +1,81 @@
+=== record eligible ===
+recorded t-plain: eligible (plain Linux GitHub suite)
+record-file:
+eligibility=eligible
+load=light
+batch=0
+project=app
+ram_gib=4
+vram_gib=0
+reason=plain Linux GitHub suite
+
+=== record refusals ===
+refused ram-13 (2):
+  error: 13 GiB of memory is over the 12 GiB limit; record it as never
+refused local-only (2):
+  error: secret is local-only; record it as never
+refused never-without-reason (2):
+  error: --reason is required
+
+=== decide calm (main) ===
+main: this PC has room
+
+=== status calm ===
+mode: normal (sampler not running, one reading)
+this PC: memory 30.0 GiB, load 2.00, memory pressure 0%, cpu pressure 0%, swap-in - MiB/s, heavy workers 0 (0 builds)
+lab3080: available, load 1, 0 workers
+mem_enter_gib=12
+mem_exit_gib=16
+load_enter_per_core=0.80
+load_exit_per_core=0.60
+psi_mem_enter=10
+psi_mem_exit=3
+psi_cpu_enter=25
+psi_cpu_exit=10
+swapin_enter_mib=10
+swapin_exit_mib=1
+critical_mem_gib=6
+critical_psi_mem=25
+window_secs=30
+calm_secs=60
+swap_window_secs=15
+reserve_gib=2
+remote_min_mem_gib=5
+remote_max_load=9.0
+remote_max_workers=3
+stale_secs=30
+remote_idle_load=2
+remote_idle_mem_gib=10
+proactive_heavy=2
+routed_grace_secs=900
+preempt_secs=180
+max_ram_gib=12
+max_vram_gib=10
+
+=== decide loaded (offload) ===
+offload: to lab3080, this PC is loaded (memory available 11.0 GiB)
+
+=== decide reserved 7 GiB (offload enter, not critical) ===
+offload: to lab3080, this PC is loaded (memory available 5.0 GiB)
+
+=== decide reserved 7 GiB ineligible (main, not hold) ===
+recorded t-usb: never (needs USB)
+main: the task must run here (needs USB)
+
+=== decide raw 5.9 GiB ineligible (hold) ===
+hold: this PC is critically loaded (only 5.9 GiB memory available) and the task must run here
+
+=== decide raw 5.9 GiB eligible (offload critical) ===
+offload: to lab3080, this PC is critically loaded (only 5.9 GiB memory available)
+
+=== decide target closed under critical (hold) ===
+hold: this PC is critically loaded (only 5.9 GiB memory available) and lab3080 is not lent (mode-mine)
+
+=== decide Nix never on loaded PC (main) ===
+recorded t-nix: never (needs Nix)
+main: the task must run here (needs Nix)
+
+=== route stay-here exits 3, no routed marker ===
+main: the task must run here (needs Nix)
+route-nix-rc=3
+(no routed dir)

@@ -1,0 +1,64 @@
+Live offload product drive, 2026-12-28
+
+1. fm-offload.sh record/decide/status/route against a marked lab home
+   with fixture /proc and a fake ssh answering as lab3080.
+
+=== record eligible ===
+recorded t-plain: eligible (plain Linux GitHub suite)
+=== record refusals ===
+refused ram-13 (2):
+refused local-only (2):
+refused never-without-reason (2):
+=== decide calm (main) ===
+main: this PC has room
+=== status calm ===
+mode: normal (sampler not running, one reading)
+this PC: memory 30.0 GiB, load 2.00, memory pressure 0%, cpu pressure 0%, swap-in - MiB/s, heavy workers 0 (0 builds)
+lab3080: available, load 1, 0 workers
+=== decide loaded (offload) ===
+offload: to lab3080, this PC is loaded (memory available 11.0 GiB)
+=== decide reserved 7 GiB (offload enter, not critical) ===
+offload: to lab3080, this PC is loaded (memory available 5.0 GiB)
+=== decide reserved 7 GiB ineligible (main, not hold) ===
+recorded t-usb: never (needs USB)
+main: the task must run here (needs USB)
+=== decide raw 5.9 GiB ineligible (hold) ===
+hold: this PC is critically loaded (only 5.9 GiB memory available) and the task must run here
+=== decide raw 5.9 GiB eligible (offload critical) ===
+offload: to lab3080, this PC is critically loaded (only 5.9 GiB memory available)
+=== decide target closed under critical (hold) ===
+hold: this PC is critically loaded (only 5.9 GiB memory available) and lab3080 is not lent (mode-mine)
+=== decide Nix never on loaded PC (main) ===
+recorded t-nix: never (needs Nix)
+main: the task must run here (needs Nix)
+=== route stay-here exits 3, no routed marker ===
+main: the task must run here (needs Nix)
+route-nix-rc=3
+
+2. fm-host-availability.sh load (ungated host, working workers only):
+effective=open reason=not-gated
+load mem_available_kib=5242880 load1=1.25 ids=busy-1
+
+3. fm-spawn.sh offload-before-capacity (lab home, fake tmux/treehouse):
+=== spawn eligible under load + full local cap → offload deferred ===
+deferred: task task-c was not launched here - offload: to lab3080, this PC is loaded (memory available 9.0 GiB); send its queued backlog item there with bin/fm-offload.sh route task-c
+spawn-task-c-rc=75
+task-c.meta present? no
+=== spawn eligible with room + full local cap → capacity deferred ===
+offload check: main: this PC has room
+deferred: project project admits 1 worker(s) at once on this machine (/tmp/fm-lab.w57zyA/config/project-capacity) and 1 already hold a place (live-a); task task-d was not launched and its backlog item stays queued - dispatch it again once one of them records its ready PR or is cleaned up
+spawn-task-d-rc=75
+task-d.meta present? no
+=== FM_OFFLOAD=off under load + full cap → still capacity deferred, not routed ===
+deferred: project project admits 1 worker(s) at once on this machine (/tmp/fm-lab.w57zyA/config/project-capacity) and 1 already hold a place (live-a); task task-c was not launched and its backlog item stays queued - dispatch it again once one of them records its ready PR or is cleaned up
+spawn-task-c-off-rc=75
+
+4. Real sampler wrote mode+remote and exited when config/offload was removed:
+sampler-pid=2267042
+mode: normal
+lab3080: available, load 1, 0 workers
+sampler-exited-with-config
+
+5. Focused product tests: tests/fm-offload.test.sh, tests/fm-host-availability.test.sh,
+   tests/fm-project-capacity.test.sh, and FM_TEST_ONLY=test_watcher_starts_the_offload_sampler
+   on tests/fm-watch-triage.test.sh — all exit 0.
