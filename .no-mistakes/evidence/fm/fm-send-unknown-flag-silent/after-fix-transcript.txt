@@ -1,0 +1,202 @@
+=== AFTER (target 707084c): refusals ===
+--- reported case: one argument, with --resolve-key
+$ fm-send t1 --resolve-key api-shape --file\ /path/to/x.txt
+  exit=1
+  stderr: error: unrecognised flag '--file'; nothing was sent, recorded, or resolved. fm-send has no way to send text that starts with '--', so reword it if it is message text.
+  pane received : 
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+  VERDICT: refused, state tree identical, pane untouched
+--- split arguments
+$ fm-send t1 --resolve-key api-shape --file /path/to/x.txt
+  exit=1
+  stderr: error: unrecognised flag '--file'; nothing was sent, recorded, or resolved. fm-send has no way to send text that starts with '--', so reword it if it is message text.
+  pane received : 
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+  VERDICT: refused, state tree identical, pane untouched
+--- equals form, no --resolve-key
+$ fm-send t1 --file=/path/to/x.txt
+  exit=1
+  stderr: error: unrecognised flag '--file'; nothing was sent, recorded, or resolved. fm-send has no way to send text that starts with '--', so reword it if it is message text.
+  pane received : 
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+  VERDICT: refused, state tree identical, pane untouched
+--- multi-line body must not be echoed
+$ fm-send t1 --resolve-key api-shape $'--file\nSECRET-BODY line two'
+  exit=1
+  stderr: error: unrecognised flag '--file'; nothing was sent, recorded, or resolved. fm-send has no way to send text that starts with '--', so reword it if it is message text.
+  pane received : 
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+  VERDICT: refused, state tree identical, pane untouched
+--- near-miss typo --resolve-keys
+$ fm-send t1 --resolve-keys api-shape use\ REST
+  exit=1
+  stderr: error: unrecognised flag '--resolve-keys'; nothing was sent, recorded, or resolved. fm-send has no way to send text that starts with '--', so reword it if it is message text.
+  pane received : 
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+  VERDICT: refused, state tree identical, pane untouched
+--- --key=Enter look-alike
+$ fm-send t1 --key=Enter
+  exit=1
+  stderr: error: unrecognised flag '--key'; nothing was sent, recorded, or resolved. fm-send has no way to send text that starts with '--', so reword it if it is message text.
+  pane received : 
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+  VERDICT: refused, state tree identical, pane untouched
+--- bare -- separator
+$ fm-send t1 --resolve-key api-shape -- --file\ x
+  exit=1
+  stderr: error: unrecognised flag '--'; nothing was sent, recorded, or resolved. fm-send has no way to send text that starts with '--', so reword it if it is message text.
+  pane received : 
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+  VERDICT: refused, state tree identical, pane untouched
+--- unknown flag before a valid --resolve-key
+$ fm-send t1 --force --resolve-key api-shape use\ REST
+  exit=1
+  stderr: error: unrecognised flag '--force'; nothing was sent, recorded, or resolved. fm-send has no way to send text that starts with '--', so reword it if it is message text.
+  pane received : 
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+  VERDICT: refused, state tree identical, pane untouched
+--- typed plane: explicit backend target
+$ fm-send sess:fm-t1 --file\ /path/to/x.txt
+  exit=1
+  stderr: error: unrecognised flag '--file'; nothing was sent, recorded, or resolved. fm-send has no way to send text that starts with '--', so reword it if it is message text.
+  pane received : 
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+  VERDICT: refused, state tree identical, pane untouched
+--- local secondmate: no pending-reply minted
+$ fm-send t1 --resolve-key api-shape --file\ /path/to/x.txt
+  exit=1
+  stderr: error: unrecognised flag '--file'; nothing was sent, recorded, or resolved. fm-send has no way to send text that starts with '--', so reword it if it is message text.
+  pane received : 
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+  VERDICT: refused, state tree identical, pane untouched
+--- remote secondmate: nothing queued or recorded
+$ fm-send t1 --resolve-key api-shape --file\ /path/to/x.txt
+  exit=1
+  stderr: error: unrecognised flag '--file'; nothing was sent, recorded, or resolved. fm-send has no way to send text that starts with '--', so reword it if it is message text.
+  pane received : 
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+  VERDICT: refused, state tree identical, pane untouched
+
+=== AFTER: legitimate sends still work ===
+$ fm-send t1 -\ a\ bullet\ stays\ message\ text
+  exit=0
+  pane received : : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 't1.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.|
+  inbox records : t1.inbox/001.msg: 4 lines
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+$ fm-send t1 run\ npm\ test\ --\ --watch\ then\ report
+  exit=0
+  pane received : : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 't1.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.|
+  inbox records : t1.inbox/001.msg: 4 lines
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+$ fm-send t1 --resolve-key api-shape use\ REST
+  exit=0
+  pane received : : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 't1.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.|
+  inbox records : t1.inbox/001.msg: 4 lines
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|resolved [key=api-shape] [at=1798769312]: answered: use REST|
+$ fm-send t1 --resolve-key=api-shape use\ RPC
+  exit=0
+  pane received : : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 't1.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.|
+  inbox records : t1.inbox/001.msg: 4 lines
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|resolved [key=api-shape] [at=1798769314]: answered: use RPC|
+$ fm-send sess:fm-t1 plain\ typed\ text
+  exit=0
+  pane received : plain typed text|
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+$ fm-send t1 /compact
+  exit=0
+  pane received : /compact|
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+$ fm-send t1 --key Enter
+  exit=0
+  pane received : |
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+$ fm-send t1 --fire-and-forget 0123456789abcdef reconcile\ now
+  exit=0
+  pane received : : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 't1.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.|
+  inbox records : t1.inbox/001.msg: 5 lines
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+$ fm-send t1 --fire-and-forget=0123456789abcdef reconcile\ now
+  exit=0
+  pane received : : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 't1.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.|
+  inbox records : t1.inbox/001.msg: 5 lines
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+--- --resolve-key with --key still refused by its own rule
+$ fm-send t1 --resolve-key api-shape --key Enter
+  exit=1
+  stderr: error: --resolve-key cannot accompany --key; answering a decision requires a text answer
+  pane received : 
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+
+=== message bodies of legitimate sends (target 707084c) ===
+$ fm-send t1 -\ a\ bullet\ stays\ message\ text
+  exit=0
+  pane received : : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 't1.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.|
+  inbox records : t1.inbox/001.msg: 4 lines
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+  record body   : - a bullet stays message text
+$ fm-send t1 run\ npm\ test\ --\ --watch\ then\ report
+  exit=0
+  pane received : : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 't1.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.|
+  inbox records : t1.inbox/001.msg: 4 lines
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+  record body   : run npm test -- --watch then report
+$ fm-send t1 --resolve-key api-shape use\ REST
+  exit=0
+  pane received : : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 't1.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.|
+  inbox records : t1.inbox/001.msg: 4 lines
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|resolved [key=api-shape] [at=1798769358]: answered: use REST|
+  record body   : use REST
+
+=== flag placed before the target ===
+$ fm-send --file /path/to/x.txt
+  exit=1
+  stderr: error: target '--file' is not resolvable (tried meta=/tmp/fm-lab.GHhJJf/state/--file.meta; metadata window/terminal lookup; backend=none). Use fm---file for a recorded task/lane, or pass a well-formed explicit backend target such as session:window.
+  pane received : 
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|
+
+=== full stderr+stdout for a multi-line body (nothing but the flag name may appear) ===
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fm-lab.GHhJJf
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+error: unrecognised flag '--file'; nothing was sent, recorded, or resolved. fm-send has no way to send text that starts with '--', so reword it if it is message text.
+exit=1

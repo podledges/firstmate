@@ -1,0 +1,20 @@
+=== BEFORE (base 2c396ed) ===
+--- inbox plane, with --resolve-key
+$ fm-send t1 --resolve-key api-shape --file\ /path/to/x.txt
+  exit=0
+  pane received : : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 't1.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.|
+  inbox records : t1.inbox/001.msg: 4 lines
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|resolved [key=api-shape] [at=1798769272]: answered: --file /path/to/x.txt|
+  record| schema=fm-task-inbox.v1
+  record| at=2027-01-01T02:07:52Z
+  record| --
+  record| --file /path/to/x.txt
+--- typed plane (explicit backend target)
+$ fm-send sess:fm-t1 --file\ /path/to/x.txt
+  exit=1
+  stderr: error: text not sent to sess:fm-t1 (tmux send failed; tried explicit target 'sess:fm-t1' matched /tmp/fm-lab.GHhJJf/state/t1.meta; backend=tmux)
+  pane received : 
+  inbox records : 
+  pending-reply : 0  send-queue: 0
+  t1.status     : needs-decision [key=api-shape]: pick REST or RPC|

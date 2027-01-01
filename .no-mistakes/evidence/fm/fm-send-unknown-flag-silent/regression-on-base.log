@@ -1,0 +1,6 @@
+=== new test only, base 2c396ed bin/ ===
+not ok - an unknown flag (split, with --resolve-key) should refuse: expected exit 1, got 0
+rc=1
+=== new test only, target 707084c bin/ ===
+ok - fm-send: an unknown leading flag refuses, delivers nothing, and closes no decision; single-dash text still sends
+rc=0

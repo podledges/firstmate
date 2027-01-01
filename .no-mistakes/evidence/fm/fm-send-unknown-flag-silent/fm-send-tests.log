@@ -1,0 +1,141 @@
+FM_TEST_BEGIN 2027-01-01T02:09:39Z tests/fm-send-popup-settle.test.sh family=pure-contract-unit expected_gate_skip=none
+FM_TEST_BEGIN 2027-01-01T02:09:39Z tests/fm-send-settle.test.sh family=pure-contract-unit expected_gate_skip=none
+FM_TEST_BEGIN 2027-01-01T02:09:39Z tests/fm-send-strict.test.sh family=backend-dispatch expected_gate_skip=none
+ok - fm-send: a successful text send pauses the default 1s after submit
+ok - fm-send: FM_SEND_SETTLE=0 produces no settle pause
+ok - fm-send: the settle pause is tunable via FM_SEND_SETTLE
+ok - fm-send: the --key path never pauses (settle scoped to text submit)
+ok - fm-send: a successful Claude Escape records the interrupt lifecycle edge
+FM_TEST_END 2027-01-01T02:09:41Z tests/fm-send-settle.test.sh exit=0 duration_ms=2041 gate_skip=false
+ok - fm-send strict: exact task/lane ids resolve through home metadata
+ok - fm-send --key: exit status follows delivery, and an undelivered key never reports success
+ok - fm-send strict: unset FM_HOME fails before target resolution
+ok - fm-send strict: unresolvable selectors do not fall back to tmux
+ok - fm-send strict: prefixless herdr pane ids are rejected before tmux fallback
+ok - fm-send strict: unmatched single-colon explicit targets must verify live before sending
+ok - fm-send strict: fm-prefixed Herdr sessions remain explicit backend targets
+ok - fm-send strict: healthy fm-<id> sends record the steer and ring once
+FM_TEST_END 2027-01-01T02:09:42Z tests/fm-send-strict.test.sh exit=0 duration_ms=3392 gate_skip=false
+ok - fm-send popup-settle: codex $skill -> long settle -> 1.2s
+ok - fm-send popup-settle: codex $skill exact task id -> long settle -> 1.2s
+ok - fm-send popup-settle: claude $-message -> inbox plane, fast doorbell
+ok - fm-send popup-settle: claude "$5/month" -> inbox plane, fast doorbell
+ok - fm-send popup-settle: explicit target $message -> fast path (unknown harness) -> 0.3s
+ok - fm-send popup-settle: claude /command -> long settle (slash unchanged) -> 1.2s
+ok - fm-send popup-settle: codex /command -> long settle (slash unchanged) -> 1.2s
+ok - fm-send popup-settle: codex plain text -> inbox plane, fast doorbell
+FM_TEST_END 2027-01-01T02:09:44Z tests/fm-send-popup-settle.test.sh exit=0 duration_ms=4691 gate_skip=false
+FM_TEST_BEGIN 2027-01-01T02:09:44Z tests/fm-send-secondmate-marker.test.sh family=secondmate expected_gate_skip=none
+ok - fm-send: a kind=secondmate target gets the from-firstmate marker and corr prepended
+ok - fm-send: an exact kind=secondmate task id is marked with corr exactly once
+ok - fm-send: exact-id and stable-label kind=ship selectors are sent unmarked
+ok - fm-send: explicit endpoints stay unmarked with or without local metadata
+ok - fm-send: the --key path carries no marker (no literal text is typed)
+ok - fm-send: the marker is '[fm-from-firstmate]' + terminal-safe U+2063, while direct captain text stays unmarked
+ok - fm-marker: from-firstmate transformation is idempotent
+ok - fm-send: marked secondmate payload preserves trailing newline bytes in its record
+FM_TEST_END 2027-01-01T02:09:49Z tests/fm-send-secondmate-marker.test.sh exit=0 duration_ms=4742 gate_skip=false
+FM_TEST_BEGIN 2027-01-01T02:09:49Z tests/fm-send-remote-delivery.test.sh family=standalone expected_gate_skip=none
+ok - fm-send remote: a text steer lands as a durable remote inbox record and exits 0 at enqueue
+ok - fm-send remote: the printed correlation-reusing resend deduplicates onto the same record
+ok - fm-send remote: a failed retry cannot erase an earlier ambiguous delivery
+ok - fm-send remote: fire-and-forget delivery is idempotent without reply recovery
+ok - remote control: send revalidates endpoint ownership under the metadata lock
+ok - fm-send remote: enqueue revalidates the parent route under its metadata lock
+ok - fm-send remote: expected host is enforced by final route validation
+ok - fm-send remote: a --resolve-key answer closes its decision at enqueue
+ok - fm-send remote: every remote text, harness-native included, rides the inbox
+ok - fm-send remote: a real remote failure still fails loudly with the remote diagnostics
+ok - fm-send remote: exit 3 from the remote leg is a failure, never a delivery claim
+ok - fm-send remote: ssh 255 fails with resend-safe guidance and preserves the expectation
+ok - fm-send remote: the remote leg is budget-bounded and stays idempotent across the bound
+ok - fm-send local: a pending typed-plane submit defers durably without input
+ok - fm-send local: a deferred submit never closes a --resolve-key decision before delivery
+ok - fm-send local: an unconfirmed secondmate send keeps its reply expectation armed
+all fm-send-remote-delivery tests passed
+FM_TEST_END 2027-01-01T02:10:10Z tests/fm-send-remote-delivery.test.sh exit=0 duration_ms=21889 gate_skip=false
+FM_TEST_BEGIN 2027-01-01T02:10:10Z tests/fm-send-resolve-key.test.sh family=backend-dispatch expected_gate_skip=none
+ok - fm-send --resolve-key: the answer send itself closes the open decision
+ok - fm-send --resolve-key: the close never re-wakes its own home, later lines still do
+ok - fm-send --resolve-key: separate answers do not each re-wake; later lines still do
+ok - fm-send --resolve-key: a colon-first stated key is open under that key and answerable
+ok - fm-send --resolve-key: an answer that starts a workstream leaves no orphaned decision
+ok - fm-send preserves decisions through routine work and refuses superseded terminal decisions
+ok - fm-send --resolve-key: a key that is not open refuses loudly before anything is sent
+ok - fm-send --resolve-key: the close happens at enqueue, surviving a failed doorbell
+ok - fm-send --resolve-key: a failed enqueue never closes the decision
+ok - fm-send --resolve-key: one answer closes each named key and only those
+ok - fm-send --resolve-key: one answer's closes after a drain fold never wake this home
+ok - fm-send --resolve-key: a marked local-secondmate answer closes with the plain answer text
+ok - fm-send --resolve-key: a remote-secondmate answer closes the same local ledger, transport-only difference
+ok - fm-send --resolve-key: a remote reply's leading [corr=...] tag no longer blocks closing its stated key
+ok - fm-send --resolve-key: a failed remote transport never closes the decision
+ok - fm-send --resolve-key: --key, empty message, explicit targets, and malformed keys refuse loudly
+ok - fm-send: an unknown leading flag refuses, delivers nothing, and closes no decision; single-dash text still sends
+ok - fm-send --resolve-key: a reserved pending-reply key actually closes through the operator path
+ok - fm-send --resolve-key: an unrelated writer cannot close or hijack a reserved key, and the operator close still can
+ok - fm-send --resolve-key: a reserved key this send cannot close refuses loudly before anything is sent
+ok - fm-send --resolve-key: an overlong decision key refuses before sending
+ok - fm-send --resolve-key: a stamped close line stays inside the status-line cap
+ok - fm-send --resolve-key: failed-close recovery commands safely quote operator text and paths
+ok - fm-send --resolve-key: a remote secondmate reserved-key close is the same local ledger append
+ok - fm-send --resolve-key: a decision answer refuses the attended branch before sending, a blocked: key stays steering, and the away-posture record relocates the answer
+FM_TEST_END 2027-01-01T02:10:50Z tests/fm-send-resolve-key.test.sh exit=0 duration_ms=39269 gate_skip=false
+FM_TEST_BEGIN 2027-01-01T02:10:50Z tests/fm-send-inbox.test.sh family=backend-dispatch expected_gate_skip=none
+ok - fm-send inbox: the payload is recorded durably and only the doorbell is typed
+ok - fm-send inbox: a deep home rings the same short doorbell naming the inbox once
+ok - fm-send inbox: newlines are legal and the terminal can no longer truncate a steer
+ok - fm-send inbox: a re-send is a new durable record, never a retyped payload
+ok - fm-send inbox: a visibly pending composer skips the ring, and the steer stays durably sent
+ok - fm-send inbox: a focused pane is untouched while the durable steer waits for a safe doorbell
+ok - fm-send inbox: a failed doorbell is still a durably sent steer
+ok - fm-send inbox: a fire-and-forget ring that did not land owes one retry ring
+ok - fm-send inbox: without config/wait-no-turns a fire-and-forget ring is not retried
+ok - fm-send planes: slash and codex $skill invocations stay typed; plain $-text rides the inbox
+ok - fm-send planes: an explicit backend target keeps the typed plane
+ok - fm-send planes: the --key lifecycle path never touches the inbox
+ok - fm-send inbox: a secondmate steer records marker+corr in the body and is delivered at enqueue
+ok - fm-send inbox: lost reply bookkeeping never invites a resend, and the delivered steer is never duplicated
+ok - fm-send inbox: metadata lock contention fails bounded without enqueue
+ok - fm-send inbox: an unwritable record is a loud local failure that leaves no false expectation
+ok - fm-send: an empty or whitespace-only text steer refuses before marking, recording, or typing
+FM_TEST_END 2027-01-01T02:11:32Z tests/fm-send-inbox.test.sh exit=0 duration_ms=42136 gate_skip=false
+FM_TEST_BEGIN 2027-01-01T02:11:32Z tests/fm-send-defer.test.sh family=backend-dispatch expected_gate_skip=none
+ok - fm-send defer: a focused pane is untouched, then receives the durable message exactly once when safe
+ok - fm-send defer: same-target messages retain FIFO order through replay
+ok - fm-send defer: pending and unknown composers remain untouched until affirmatively empty
+ok - fm-send defer: --resolve-key stays open while queued and closes at actual delivery
+ok - fm-send defer: a marked secondmate request keeps one correlation through actual delivery
+ok - fm-send defer: replay refuses a changed resolved endpoint instead of typing into a replacement context
+ok - fm-send defer: special keys refuse focused panes and are never replayed later
+ok - fm-send defer: a crash claim quarantines without retyping and reports until durably acknowledged
+ok - fm-send defer: a no-input lease refusal keeps the record pending and delivers once after release
+ok - fm-send defer: a quarantined record blocks later sends until an operator retires exactly it, and is never retyped
+ok - fm-send defer: an unconfirmed replay is quarantined, reported once with diagnostics, and never retried
+ok - fm-send defer: a malformed quarantined record keeps blocking its endpoint on every tick
+ok - fm-send defer: a no-input deferral resets an attempt that reconciliation aged to delivery_unknown
+all fm-send defer tests passed
+FM_TEST_END 2027-01-01T02:11:45Z tests/fm-send-defer.test.sh exit=0 duration_ms=13233 gate_skip=false
+FM_TEST_BEGIN 2027-01-01T02:11:45Z tests/fm-send-agy-confirm.test.sh family=unclassified expected_gate_skip=none
+ok - agy typed send: no not-submitted refusal on confirmed idle-to-busy
+ok - agy typed send: sleep log shows the confirm poll running to the late busy render
+ok - agy typed send: explicit FM_SEND_RETRIES=3 keeps the exit-1 verdict=unknown refusal
+ok - agy typed send: never-rendering busy footer still refuses with verdict=unknown
+ok - agy typed send: long-brief render (15th poll) still confirms idle-to-busy
+ok - claude typed send: late busy footer still refuses (agy budget is agy-scoped)
+FM_TEST_END 2027-01-01T02:11:49Z tests/fm-send-agy-confirm.test.sh exit=0 duration_ms=3457 gate_skip=false
+FM_TEST_SUMMARY total=9 failed=0 skipped_gate=0 duration_ms=129879
+FM_TEST_SUMMARY_FAMILY family=backend-dispatch count=4 duration_ms=98030 failed=0
+FM_TEST_SUMMARY_FAMILY family=pure-contract-unit count=2 duration_ms=6732 failed=0
+FM_TEST_SUMMARY_FAMILY family=secondmate count=1 duration_ms=4742 failed=0
+FM_TEST_SUMMARY_FAMILY family=standalone count=1 duration_ms=21889 failed=0
+FM_TEST_SUMMARY_FAMILY family=unclassified count=1 duration_ms=3457 failed=0
+FM_TEST_SLOWEST rank=1 script=tests/fm-send-inbox.test.sh duration_ms=42136
+FM_TEST_SLOWEST rank=2 script=tests/fm-send-resolve-key.test.sh duration_ms=39269
+FM_TEST_SLOWEST rank=3 script=tests/fm-send-remote-delivery.test.sh duration_ms=21889
+FM_TEST_SLOWEST rank=4 script=tests/fm-send-defer.test.sh duration_ms=13233
+FM_TEST_SLOWEST rank=5 script=tests/fm-send-secondmate-marker.test.sh duration_ms=4742
+FM_TEST_SLOWEST rank=6 script=tests/fm-send-popup-settle.test.sh duration_ms=4691
+FM_TEST_SLOWEST rank=7 script=tests/fm-send-agy-confirm.test.sh duration_ms=3457
+FM_TEST_SLOWEST rank=8 script=tests/fm-send-strict.test.sh duration_ms=3392
+FM_TEST_SLOWEST rank=9 script=tests/fm-send-settle.test.sh duration_ms=2041
