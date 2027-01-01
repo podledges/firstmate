@@ -2663,6 +2663,18 @@ light_alert_tick_detached() {
   LIGHT_ALERT_TICK_PID=$!
 }
 
+# Load sampling for bin/fm-offload.sh, which owns the loop and its exits. It runs
+# in its own process group and outlives this cycle on purpose: a new worker is
+# started while a wake is being handled, which is exactly when no watcher may be
+# running. Its lock makes a second start harmless.
+offload_sampler_ensure() {
+  [ -f "$CONFIG/offload" ] || return 0
+  [ "$(age_of "$STATE/offload/mode")" -ge 30 ] || return 0
+  ( set -m
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+      nohup "$SCRIPT_DIR/fm-offload.sh" sampler </dev/null >/dev/null 2>&1 & ) 2>/dev/null
+}
+
 RECONCILE_REQUEST_PID=
 reconcile_requests_pending() {
   local request
@@ -3113,6 +3125,7 @@ while :; do
   fi
 
   light_alert_tick_detached
+  offload_sampler_ensure
 
   # Bearings publishes reconcile asks as local one-shot request files and
   # returns before any mate delivery. Supervision owns their later delivery;

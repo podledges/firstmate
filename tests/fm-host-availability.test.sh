@@ -8,7 +8,8 @@
 #      and dangling states run nothing, say host-unavailable, and exit 69.
 #   3. the doctor is refused too, so no repair can restart a host taken back.
 #   4. status and yield answer in every state, and yield passes no argument, so
-#      this route cannot ask a host to lend itself.
+#      this route cannot ask a host to lend itself. load answers too, with the
+#      host's figures and the workers that still hold a place.
 #   5. a host that closes mid-command ends the wait promptly: 69 for a read or a
 #      job that never started, 255 for one that may have acted.
 set -u
@@ -172,6 +173,21 @@ gate broken
 entrypoint fm-host-availability.sh status
 [ "$RC:$(cat "$OUT")" = '0:effective=closed reason=unknown' ] || fail "status on a broken state said $RC $(cat "$OUT")"
 pass "status and yield answer in every state"
+
+mkdir -p "$REMOTE_HOME/state"
+printf 'kind=ship\n' > "$REMOTE_HOME/state/busy-1.meta"
+printf 'kind=ship\npr=https://github.com/o/r/pull/1\n' > "$REMOTE_HOME/state/done-1.meta"
+printf 'kind=secondmate\n' > "$REMOTE_HOME/state/mate-1.meta"
+for state in "$(line open ok)" "$(line frozen game)"; do
+  gate "$state"
+  entrypoint fm-host-availability.sh load
+  expect_code 0 "$RC" "load"
+  [ "$(sed -n 1p "$OUT")" = "$state" ] || fail "load did not print the state line first"
+  sed -n 2p "$OUT" | grep -Eq '^load (mem_available_kib=[0-9]+ load1=[0-9.]+ )?ids=busy-1$' ||
+    fail "load said: $(cat "$OUT")"
+done
+rm -rf "$REMOTE_HOME/state"
+pass "load reports the host's figures and its working workers in every state"
 
 # Turning lending on is not something this route can say.
 gate "$(line closed mode-mine)"

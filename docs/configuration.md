@@ -11,6 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Where worker copies of a project are allocated | [Worker worktree pool](#worker-worktree-pool) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), and [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist) |
+| Which PC a new worker runs on | [Offload to a lent PC](#offload-to-a-lent-pc-configoffload) and [project capacity](#project-capacity-configproject-capacity) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), and [startup memory budget](#startup-memory-budget-configstartup-memory-budget) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
@@ -1124,8 +1125,8 @@ A name that is `#`, or that begins with `#` and a space, cannot be declared, bec
 A place is held by every ship or scout on that project in the root home or any local secondmate home registered under it, including one working in a separate clone of the same origin, until its ready PR is recorded or it is cleaned up; a local-only ship or a scout holds its place until cleanup.
 The declaration is matched by the spawning clone's directory name, so clones of the same origin share the cap only when they use that same directory name.
 A clone of that origin under a different directory name finds no declaration and is not capped, though its workers are still counted as holders for a same-origin clone that is capped.
-When every place is held, `bin/fm-spawn.sh` launches nothing, creates no record, leaves the backlog item queued, prints one `deferred:` line naming the holders, and exits 75, so Firstmate dispatches the item again once a place frees.
-A malformed or unreadable file refuses every fresh ship or scout spawn until it is fixed, rather than guessing the intended limit, and so does a local home's state directory or task record that cannot be read while counting a capped project's holders.
+When every place is held for a spawn that is staying on this machine, `bin/fm-spawn.sh` launches nothing, creates no record, leaves the backlog item queued, prints one `deferred:` line naming the holders, and exits 75, so Firstmate dispatches the item again once a place frees.
+A malformed or unreadable file refuses every fresh ship or scout spawn that is staying here until it is fixed, rather than guessing the intended limit, and so does a local home's state directory or task record that cannot be read while counting a capped project's holders.
 Firstmate cannot see which part of a worker's life uses the resource, so the number bounds whole workers from launch to handoff, and the tightest resource every worker needs should decide it.
 [`bin/fm-project-capacity-lib.sh`](../bin/fm-project-capacity-lib.sh) owns the file format, what holds a place, and why concurrent spawns cannot both take the last one.
 
@@ -1142,6 +1143,31 @@ The tracked primary hooks remain at project scope in `.codex/hooks.json` and `.g
 `fm-spawn.sh` installs its always-trusted Grok worker turn-end hook and private token registry only beneath `$FM_HOME/data/agent-homes/grok/hooks/`; worktree pointers remain task-local and gitignored.
 Codex and Grok may each require a one-time login inside the isolated home after this behavior is enabled.
 Do not symlink `auth.json` between a personal home and a Firstmate-private home because both CLIs treat it as writable private state.
+
+## Offload to a lent PC (config/offload)
+
+The optional local, gitignored `config/offload` lets Firstmate send eligible new work to a [lent host](remote-secondmates.md#lent-hosts) when this PC is loaded.
+Without the file nothing is sampled and every worker starts here.
+The smallest file names the remote second mate that takes the work:
+
+```text
+target=lab3080
+```
+
+Every other line overrides one limit, for example `mem_enter_gib=14`.
+`bin/fm-offload.sh status` prints every limit in force, the current readings of both PCs, and whether this PC counts as loaded.
+An unknown key or a value that is not a number is an error, and until it is fixed spawns warn and start here.
+
+Firstmate records at intake whether each task may leave this PC; a task without a record never does.
+A spawn that should go to the other PC, or that this PC is too loaded to take, launches nothing, leaves the backlog item queued, prints one `deferred:` line, and exits 75.
+It asks offload before this machine's [project-capacity](#project-capacity-configproject-capacity) check, so a full local place cannot hide a route to the other PC.
+Set `FM_OFFLOAD=off` on one spawn to start it here anyway.
+
+- The file applies only to the home that holds it, which must be the home whose `data/secondmates.md` has the target's route.
+- The target's own Firstmate copy, the route's `root:`, must be new enough to answer `fm-host-availability.sh load`; until it is, `status` says so and all work stays here.
+- Work already frozen on the other PC is reported after 3 minutes, but starting it again here is Firstmate's decision.
+
+The [`bin/fm-offload.sh` header](../bin/fm-offload.sh) owns the rule, the eligibility list, the default limits, and the sampling.
 
 ## Crew dispatch profiles (config/crew-dispatch.json)
 

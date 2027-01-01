@@ -335,7 +335,7 @@ family_for_basename() {
       ;;
     fm-backlog-handoff.test.sh|fm-on.test.sh|fm-remote-backlog-handoff.test.sh|\
     fm-remote-doctor.test.sh|fm-remote-herdr-guard.test.sh|fm-remote-job.test.sh|fm-remote-job-service.test.sh|fm-remote-job-orphan-reap.test.sh|\
-    fm-remote-transport-lanes.test.sh|\
+    fm-remote-transport-lanes.test.sh|fm-offload.test.sh|\
     fm-remote-reply.test.sh|fm-remote-secondmate-lifecycle-e2e.test.sh|\
     fm-host-availability.test.sh|fm-lent-host-supervision-e2e.test.sh|\
     fm-remote-secondmate-trace-context.test.sh|\
@@ -791,6 +791,7 @@ tests/fm-muse-harness.test.sh 46548
 tests/fm-muse-signals-live-e2e.test.sh 52
 tests/fm-nm-test-contract.test.sh 853
 tests/fm-no-mistakes-required.test.sh 270
+tests/fm-offload.test.sh 80000
 tests/fm-omp-harness.test.sh 63796
 tests/fm-omp-primary-live-e2e.test.sh 74
 tests/fm-on.test.sh 11473
@@ -1510,6 +1511,10 @@ families_for_changed_path() {
     bin/fm-startup-memory-budget.sh|bin/fm-startup-memory-budget-lib.sh)
       printf '%s\n' secondmate
       printf '%s\n' session-bootstrap
+      ;;
+    bin/fm-offload.sh)
+      printf '%s\n' "__script__:fm-offload.test.sh"
+      printf '%s\n' "__script__:fm-project-capacity.test.sh"
       ;;
     bin/fm-secondmate*|bin/fm-remote*|bin/fm-host-availability*|bin/fm-on.sh|bin/fm-home-seed.sh|\
     bin/fm-backlog-handoff.sh|bin/fm-backlog-receive.sh|bin/fm-procevent-remote-reply.sh|\

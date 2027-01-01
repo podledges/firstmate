@@ -181,20 +181,26 @@
 #   fm_firstmate_root_home resolves, so a home seeded from another machine anchors
 #   that lock itself rather than failing to resolve one;
 #   contention refuses rather than waits.
+#   Offload: when config/offload exists, a fresh ship or scout spawn asks
+#   bin/fm-offload.sh first, which owns the rule. "offload" (the task belongs on
+#   the lent second PC) and "hold" (this PC is critically loaded) print one
+#   `deferred:` line and exit 75 before any brief render, endpoint, worktree,
+#   record, or backlog move exists. Only "main" continues to this machine's
+#   project-capacity check, so a full local place cannot hide a route to the
+#   lent PC. A check that fails only warns, and the task is considered here.
+#   FM_OFFLOAD=off skips it when the captain wants this one task started here now.
 #   Project capacity: when this machine declares how many workers a project
 #   admits at once (config/project-capacity; bin/fm-project-capacity-lib.sh owns
 #   the declaration, what holds a place, and the race argument), a fresh ship or
-#   scout spawn counts the places already held while holding that same
-#   project-identity lock - taken on every backend whenever the declaration caps
-#   any project, Orca included, because an uncapped clone's worker still holds a
-#   place for a capped clone of the same origin - and holds it through metadata
-#   publication. A spawn that finds
-#   every place held prints one `deferred:` line and exits 75 before any brief
-#   render, endpoint, worktree, record, or backlog move exists, so the task stays
-#   exactly as queued as it was; an unreadable declaration refuses with exit 1.
-#   A batch reports such a pair as `batch: DEFERRED` and exits 75 when nothing
-#   else failed. A relaunch and a --secondmate spawn are never counted against
-#   capacity.
+#   scout spawn that is staying here counts the places already held while holding
+#   that same project-identity lock - taken on every backend whenever the
+#   declaration caps any project, Orca included, because an uncapped clone's
+#   worker still holds a place for a capped clone of the same origin - and holds
+#   it through metadata publication. A spawn that finds every place held prints
+#   one `deferred:` line and exits 75 the same way; an unreadable declaration
+#   refuses with exit 1. A batch reports such a pair as `batch: DEFERRED` and
+#   exits 75 when nothing else failed. A relaunch and a --secondmate spawn are
+#   never counted against capacity.
 #   A remote --secondmate whose host is not lent right now
 #   (bin/fm-host-availability-lib.sh) also prints one `deferred:` line and exits
 #   75, with nothing repaired or launched there.
@@ -1663,7 +1669,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
     pair_rc=0
     FM_SPAWN_NO_GUARD=1 "$FM_ROOT/bin/fm-spawn.sh" "${pair_args[@]}" || pair_rc=$?
     if [ "$pair_rc" -eq "$FM_PROJECT_CAPACITY_DEFER_EXIT" ]; then
-      echo "batch: DEFERRED ${pair%%=*} (${pair#*=}) - its project is at capacity, so it stays queued" >&2
+      echo "batch: DEFERRED ${pair%%=*} (${pair#*=}) - it stays queued for the reason above" >&2
       [ "$rc" -ne 0 ] || rc=$FM_PROJECT_CAPACITY_DEFER_EXIT
     elif [ "$pair_rc" -ne 0 ]; then
       echo "batch: FAILED to spawn ${pair%%=*} (${pair#*=})" >&2
@@ -3275,12 +3281,31 @@ else
   WT=""
   BRIEF="$DATA/$ID/brief.md"
 fi
+# Offload rule (bin/fm-offload.sh owns it), asked before local project capacity
+# so a full place on this machine cannot hide a route to the lent PC. Nothing
+# exists yet, so a deferral is clean. Only "main" continues to capacity.
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -f "$CONFIG/offload" ] && [ "${FM_OFFLOAD:-on}" != off ]; then
+  SPAWN_OFFLOAD=$("$SCRIPT_DIR/fm-offload.sh" decide "$ID") || SPAWN_OFFLOAD=
+  case "$SPAWN_OFFLOAD" in
+  main:*) echo "offload check: $SPAWN_OFFLOAD" ;;
+  offload:*)
+    echo "deferred: task $ID was not launched here - $SPAWN_OFFLOAD; send its queued backlog item there with bin/fm-offload.sh route $ID" >&2
+    exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
+    ;;
+  hold:*)
+    echo "deferred: task $ID was not launched - $SPAWN_OFFLOAD; its backlog item stays queued - dispatch it again once this PC recovers" >&2
+    exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
+    ;;
+  *) echo "warning: the offload check failed, so task $ID starts here" >&2 ;;
+  esac
+fi
 # Project capacity admission (bin/fm-project-capacity-lib.sh owns the
 # declaration, what holds a place, and why this is race-safe). A fresh worker
-# for a project whose declared capacity is already held is deferred here, before
-# any brief render, endpoint, worktree, record, or backlog move exists, so the
-# deferral leaves the task exactly as queued as it was. A relaunch replaces a
-# worker that already holds a place, and a secondmate is not a worker.
+# staying on this machine for a project whose declared capacity is already held
+# is deferred here, before any brief render, endpoint, worktree, record, or
+# backlog move exists, so the deferral leaves the task exactly as queued as it
+# was. A relaunch replaces a worker that already holds a place, and a secondmate
+# is not a worker.
 SPAWN_PROJECT_CAPACITY=
 SPAWN_PROJECT_CAPACITY_ANY=
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
@@ -5394,6 +5419,8 @@ preserve_relaunch_meta() {
   fi
   if [ "$RELAUNCH" -eq 1 ]; then
     preserve_relaunch_meta
+  elif [ "$KIND" != secondmate ] && [ -f "$DATA/$ID/offload" ]; then
+    "$SCRIPT_DIR/fm-offload.sh" meta "$ID" || true
   fi
   if [ "$SPAWN_CONTROL_PARENT" = 1 ] && [ -n "${FM_CONTROL_RELAUNCH_TX:-}" ]; then
     echo "control_relaunch_tx=$FM_CONTROL_RELAUNCH_TX"

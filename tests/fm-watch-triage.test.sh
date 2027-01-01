@@ -6995,6 +6995,30 @@ test_hostile_light_alert_tick_does_not_break_the_watcher() {
   pass "a tick that exits non-zero and writes to stderr cannot disturb the watcher"
 }
 
+# The offload sampler (bin/fm-offload.sh) must outlive the cycle that started it.
+test_watcher_starts_the_offload_sampler() {
+  local dir stub saved=$WATCH pid i=0 sampler
+  dir=$(make_case offload-sampler)
+  mkdir -p "$dir/config"
+  : > "$dir/config/offload"
+  stub=$(make_tick_stub "$dir" "exit 0")
+  # shellcheck disable=SC2016 # The written stub expands its own arguments.
+  printf '#!/usr/bin/env bash\necho "$1 $$" >> "%s"\nmkdir -p "%s"\ntouch "%s"\nexec sleep 30\n' \
+    "$dir/sampler.log" "$dir/state/offload" "$dir/state/offload/mode" > "$stub/fm-offload.sh"
+  WATCH="$stub/fm-watch.sh"
+  watch_bg "$dir/state" "$dir/fakebin" "$dir/watch.out" env FM_CONFIG_OVERRIDE="$dir/config" FM_HOME="$dir"
+  pid=$!
+  WATCH=$saved
+  while [ "$i" -lt 100 ] && [ ! -e "$dir/state/offload/mode" ]; do sleep 0.1; i=$((i + 1)); done
+  wait_poll_cycle "$dir/state" "$pid" 100 || { reap "$pid"; fail "the watcher stopped polling beside the sampler"; }
+  reap "$pid"
+  [ "$(grep -c '^sampler ' "$dir/sampler.log")" -eq 1 ] || fail "expected one sampler start: $(cat "$dir/sampler.log" 2>&1)"
+  sampler=$(sed -n 's/^sampler //p' "$dir/sampler.log")
+  kill -0 "$sampler" 2>/dev/null || fail "the sampler died with the watcher"
+  kill "$sampler"
+  pass "the watcher starts one offload sampler, which outlives it"
+}
+
 # CI's stock macOS Bash lane sets FM_TEST_ONLY to run just the bash-3.2
 # churn-deferral regression. The rest of this file is not a 3.2 snapshot suite.
 if [ -n "${FM_TEST_ONLY:-}" ]; then
@@ -7154,3 +7178,4 @@ test_watcher_records_same_hash_for_status_bar_drift
 test_watcher_starts_the_light_alert_tick_detached
 test_watcher_without_light_alert_config_starts_nothing
 test_hostile_light_alert_tick_does_not_break_the_watcher
+test_watcher_starts_the_offload_sampler

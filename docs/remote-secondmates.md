@@ -668,14 +668,16 @@ A host without that link, such as a dedicated build Mac, is not gated and behave
 [`bin/fm-host-availability-lib.sh`](../bin/fm-host-availability-lib.sh) owns the state line, the rule for reading it, and the exit status.
 
 While the host is not lent, its entrypoint runs nothing, including the readiness check and its repair, and answers with exit 69.
-Two commands still answer in every state, without the job worker:
+Three commands still answer in every state, without the job worker:
 
 ```sh
 bin/fm-on.sh <secondmate-id> fm-host-availability.sh status
 bin/fm-on.sh <secondmate-id> fm-host-availability.sh yield
+bin/fm-on.sh <secondmate-id> fm-host-availability.sh load
 ```
 
 `yield` runs the host's own `/etc/firstmate/host-yield`, which asks it to stop lent work now.
+`load` adds the host's available memory, load, and working workers, which the [offload rule](configuration.md#offload-to-a-lent-pc-configoffload) reads.
 
 ### What the primary does while a host is not lent
 
