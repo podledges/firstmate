@@ -806,7 +806,11 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap]
   FM_COMPOSER_SCAN_BOX_TOP=-1
   FM_COMPOSER_SCAN_BOX_BOTTOM=-1
   FM_COMPOSER_SCAN_BOX_AMBIG=0
+  # The incomplete structure's first row, and the row its closing border sits
+  # on (-1 while it is still open). Pi draws a divider between table rows, so a
+  # table it closed still lands here; where it ended says what it can cover.
   FM_COMPOSER_SCAN_INCOMPLETE_BOX_FROM=-1
+  FM_COMPOSER_SCAN_INCOMPLETE_BOX_END=-1
   FM_COMPOSER_SCAN_UNSAFE=0
   FM_COMPOSER_SCAN_CURSOR_EDGE=0
   FM_COMPOSER_SCAN_BARE_ROW=-1
@@ -943,6 +947,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap]
       fi
       top=$row
       FM_COMPOSER_SCAN_INCOMPLETE_BOX_FROM=$row
+      FM_COMPOSER_SCAN_INCOMPLETE_BOX_END=-1
       current_family=$family
       current_indent=$indent
       valid=1
@@ -1001,10 +1006,12 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap]
           FM_COMPOSER_SCAN_BOX_GLYPH=$box_glyph
         fi
         FM_COMPOSER_SCAN_INCOMPLETE_BOX_FROM=-1
+        FM_COMPOSER_SCAN_INCOMPLETE_BOX_END=-1
       else
         if [ "$FM_COMPOSER_SCAN_INCOMPLETE_BOX_FROM" -lt 0 ]; then
           FM_COMPOSER_SCAN_INCOMPLETE_BOX_FROM=$row
         fi
+        FM_COMPOSER_SCAN_INCOMPLETE_BOX_END=$row
         if [ -n "$cy" ]; then
           if { [ "$top" -ge 0 ] && [ "$top" -lt "$cy" ] && [ "$cy" -le "$row" ]; } \
              || [ "$row" -eq "$cy" ]; then
@@ -1481,6 +1488,43 @@ _fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
   _fm_composer_titled_rule_row "$above" "${below//─/ }"
 }
 
+# _fm_composer_incomplete_box_above_pi_pair: 0 when the incomplete structure
+# closed strictly above pi's separator pair, so it is transcript (a table, or
+# the tail of one cut off by the top of the screen) and cannot be the composer.
+# A structure still open, or closing at or below the pair's opening rule, can
+# cover the input area and keeps refusing.
+#
+# The pair must also be the live composer, because two drafts can leave a blank
+# pair beside their text:
+#   - A draft scrolled up writes `↓ N more` into the composer's bottom rule,
+#     which then no longer reads as a separator, so a transcript rule pairs with
+#     the composer's TOP rule and the draft sits below. A row below the pair
+#     that opens with a rule refuses.
+#   - A line of `─` typed into the draft pairs with the composer's bottom rule
+#     and the text sits above. Pi draws both of its rules at one width and wraps
+#     typed text short of it, so rules of different widths refuse.
+_fm_composer_incomplete_box_above_pi_pair() {  # <plain-screen>
+  local plain=$1 row=0 line open close
+  [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ] || return 1
+  [ "$FM_COMPOSER_SCAN_INCOMPLETE_BOX_END" -ge 0 ] || return 1
+  [ "$FM_COMPOSER_SCAN_INCOMPLETE_BOX_END" -lt "$FM_COMPOSER_SCAN_PI_OPEN" ] || return 1
+  open=$(_fm_composer_screen_row "$FM_COMPOSER_SCAN_PI_OPEN" "$plain")
+  close=$(_fm_composer_screen_row "$FM_COMPOSER_SCAN_PI_CLOSE" "$plain")
+  fm_composer_normalize_trim_var open
+  fm_composer_normalize_trim_var close
+  [ "$open" = "$close" ] || return 1
+  while IFS= read -r line; do
+    if [ "$row" -gt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; then
+      fm_composer_normalize_trim_var line
+      case "$line" in ─*) return 1 ;; esac
+    fi
+    row=$((row + 1))
+  done <<EOF
+$plain
+EOF
+  return 0
+}
+
 _fm_composer_select_cursorless() {
   local plain=$1 generic=-1 next boundary raw trimmed glyph bare footer=0
   FM_COMPOSER_SELECTED_KIND=
@@ -1522,7 +1566,8 @@ _fm_composer_select_cursorless() {
     FM_COMPOSER_SELECTED_FIRST=$FM_COMPOSER_SCAN_LEFTBAR_START
     FM_COMPOSER_SELECTED_LAST=$FM_COMPOSER_SCAN_LEFTBAR_END
   fi
-  if [ "$FM_COMPOSER_SCAN_INCOMPLETE_BOX_FROM" -gt "$generic" ]; then
+  if [ "$FM_COMPOSER_SCAN_INCOMPLETE_BOX_FROM" -gt "$generic" ] \
+     && ! _fm_composer_incomplete_box_above_pi_pair "$plain"; then
     FM_COMPOSER_SELECTED_KIND=
     return 1
   fi

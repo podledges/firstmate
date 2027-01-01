@@ -848,6 +848,29 @@ FM_COMPOSER_MATRIX_LIVE=1 tests/fm-composer-matrix-live-e2e.test.sh
 On 2026-09-20 that guard could not reach its new arm for either installed harness, and the same failures reproduce on the unmodified library: bare `claude` 2.1.236 opens the session picker rather than a session, and the guard's mid-budget Escape then quits it, while codex-cli 0.147.0 parks on a hooks-trust modal the guard correctly refuses to confirm.
 The Herdr captures above are therefore this entry's live evidence, and the guard's claude arm owes a separate repair before it can refresh it.
 
+### 2027-01-01 pi 1.10.0 table above the composer
+
+Verified on 2027-01-01 on Linux (WSL) against pi 1.10.0 in an isolated tmux 3.6a server, read with the cursorless styled capability profile Herdr uses (`styled=1`, `cursor=0`, `identity=1`) and a `pi<TAB>idle` identity.
+Pi renders a Markdown table with box-drawing borders and a `├─┼─┤` divider between every row.
+The box scan accepts only side-bordered rows as box content, so it treats a closed table, or the closing border of one cut off by the top of the screen, as an incomplete box.
+An incomplete box that closed above Pi's separator pair does not hide that pair; one that is still open, or that closes at or below the pair's opening rule, still reads `unknown`.
+The pair must also have two rules of the same width and no rule-led row beneath it, because a scrolled draft (`↓ N more` in the bottom rule) or a dash line typed into a draft can otherwise leave a blank pair beside unsent text.
+
+```sh
+tests/fm-composer-pi-table-live-e2e.test.sh
+```
+
+Observed output:
+
+```text
+ok - pi (1.10.0): whole-table above the composer reads empty when idle and pending with a draft
+ok - pi (1.10.0): cut-off-table above the composer reads empty when idle and pending with a draft
+ok - live pi table guard verified 2 live surface(s)
+```
+
+The guard opens a synthetic saved session and never submits its draft, so it spends no tokens and runs by default wherever pi and tmux are installed.
+`test_matrix_pi_table_above_composer` and `test_matrix_pi_incomplete_box_at_or_below_composer` in `tests/fm-composer-lib.test.sh` pin the same shapes and the refusals without a harness.
+
 ### 2026-09-15 codex-cli 0.154.0 idle starfield and status footer through Herdr
 
 Verified on 2026-09-15 on macOS arm64 (Darwin 25.5.0) against codex-cli 0.154.0 (model gpt-6-astra, fast mode) running as a Codex second mate inside a Herdr pane, read through Herdr's ANSI capture with its exact capability descriptor (`styled=1`, `cursor=0`, `identity=1`, `rows=20`).

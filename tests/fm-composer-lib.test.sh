@@ -670,6 +670,95 @@ test_matrix_pi_dollar_status_footer_is_empty() {
   pass "matrix: a dollar-first pi status footer reads empty; dead shells still refuse"
 }
 
+test_matrix_pi_table_above_composer() {
+  # Pi draws a divider between every table row, which the box scan does not
+  # accept as box content, so a fully closed table still counts as an
+  # incomplete box. It used to hide the live composer underneath it.
+  local pi_idle pi_working none rule blank typed footer table cut nested
+  local name above screen
+  pi_idle=$(printf 'pi\tidle'); pi_working=$(printf 'pi\tworking'); none=$(printf 'zsh\t')
+  rule='────────────────────────'
+  blank="$rule"$'\n\n'"$rule"
+  typed="$rule"$'\nfix the flaky test\n'"$rule"
+  footer=$'\n 12k / 200k   model-name'
+  table=$' ┌──────┬─────────┐\n │ Item │ State   │\n ├──────┼─────────┤\n │ one  │ ready   │\n ├──────┼─────────┤\n │ two  │ waiting │\n └──────┴─────────┘'
+  cut=$' │ one  │ ready   │\n ├──────┼─────────┤\n │ two  │ waiting │\n └──────┴─────────┘'
+  nested=$' - ┌──────┬─────────┐\n   │ Item │ State   │\n   ├──────┼─────────┤\n   │ one  │ ready   │\n   └──────┴─────────┘'
+
+  for name in table cut nested; do
+    case "$name" in
+      table) above=$table ;;
+      cut) above=$cut ;;
+      nested) above=$nested ;;
+    esac
+    above="$above"$'\n\n Done.\n\n'
+    screen="$above$blank$footer"
+    assert_screen "$name above an empty pi composer" empty "$CAPS_STYLED" "$screen" '' "$pi_idle"
+    [ "$(fm_composer_classify_screen "$CAPS_STYLED" "$screen")" = need-identity ] \
+      || fail "$name above a pi composer must still request the identity probe"
+    assert_screen "$name above a working pi" unknown "$CAPS_STYLED" "$screen" '' "$pi_working"
+    assert_screen "$name above a pair with no pi" unknown "$CAPS_STYLED" "$screen" '' "$none"
+    assert_screen "$name above a pair, no identity capability" unknown "$CAPS_PLAIN" "$screen"
+    assert_screen "$name above an empty pi composer on tmux" empty "$CAPS_TMUX" "$screen" \
+      "$(printf '%s' "$above" | awk 'END { print NR + 1 }')" "$pi_idle"
+
+    screen="$above$typed$footer"
+    assert_screen "$name above typed pi text" pending "$CAPS_STYLED" "$screen" '' "$pi_idle"
+    assert_screen "$name above typed pi text on tmux" pending "$CAPS_TMUX" "$screen" \
+      "$(printf '%s' "$above" | awk 'END { print NR + 1 }')" "$pi_idle"
+  done
+
+  # Typed text that looks like a table row is still typed text.
+  screen="$table"$'\n\n'"$rule"$'\n| a | b |\n'"$rule$footer"
+  assert_screen "table above a typed table row" pending "$CAPS_STYLED" "$screen" '' "$pi_idle"
+  pass "matrix: a table above pi's composer does not hide it"
+}
+
+test_matrix_pi_incomplete_box_at_or_below_composer() {
+  local pi_idle rule pair table below screen
+  pi_idle=$(printf 'pi\tidle')
+  rule='────────────────────────'
+  pair="$rule"$'\n\n'"$rule"
+  table=$' ┌──────┬─────────┐\n │ Item │ State   │\n ├──────┼─────────┤\n │ one  │ ready   │\n └──────┴─────────┘\n\n'
+
+  # A box below the pair: cut off at the bottom, or only its closing border.
+  for below in \
+    $'╭────────────────────────╮\n│ clipped live draft     │' \
+    $'╭────────────────────────╮' \
+    $'│ clipped live draft     │\n╰────────────────────────╯' \
+    $'╰────────────────────────╯'; do
+    screen="$table$pair"$'\n'"$below"
+    assert_screen "table above, incomplete box below" unknown "$CAPS_STYLED" "$screen" '' "$pi_idle"
+  done
+  assert_screen "incomplete box below, no table" unknown "$CAPS_STYLED" \
+    "$pair"$'\n╭────────────────────────╮\n│ clipped live draft     │' '' "$pi_idle"
+
+  # A box that opens inside the input area, or that opens above it and closes
+  # below it.
+  screen="$table$rule"$'\n╭──────────╮\n'"$rule"
+  assert_screen "incomplete box inside the input area" unknown "$CAPS_STYLED" "$screen" '' "$pi_idle"
+  screen=$'╭────────────────────────╮\n'"$pair"$'\n╰────────────────────────╯'
+  assert_screen "box around the pair" unknown "$CAPS_STYLED" "$screen" '' "$pi_idle"
+  assert_screen "box around the pair on tmux" unknown "$CAPS_TMUX" "$screen" 2 "$pi_idle"
+
+  # A table whose closing border never arrives may still cover the input area.
+  screen=$' ┌──────┬─────────┐\n │ Item │ State   │\n ├──────┼─────────┤\n\n'"$pair"
+  assert_screen "unclosed table above the pair" unknown "$CAPS_STYLED" "$screen" '' "$pi_idle"
+
+  # A long draft scrolled to its first line: pi writes `↓ N more` into the
+  # bottom rule, so a transcript rule pairs with the composer's TOP rule and
+  # the draft sits below that blank pair. It must never read empty.
+  screen="$table$pair"$'\ndraft one\ndraft two\n─────── ↓ 6 more ───────'
+  assert_screen "table above a scrolled pi draft" unknown "$CAPS_STYLED" "$screen" '' "$pi_idle"
+  screen="$table"$'─────────────\n\n─────────────\ndraft one\n─ ↓ 6 more ──'
+  assert_screen "table above a scrolled pi draft in a narrow pane" unknown "$CAPS_STYLED" "$screen" '' "$pi_idle"
+
+  # A dash line typed into the draft pairs with the composer's bottom rule.
+  screen="$table$rule"$'\ndraft one\n──────────\n\n'"$rule"
+  assert_screen "table above a draft holding a typed rule" unknown "$CAPS_STYLED" "$screen" '' "$pi_idle"
+  pass "matrix: an incomplete box at or below pi's composer still refuses"
+}
+
 test_matrix_opencode_leftbar_signals() {
   # Real idle opencode: `┃`-prefixed rows holding an "Ask anything" hint,
   # blanks, and a Build-mode footer. Two independent idle signals: the shared
@@ -1033,6 +1122,8 @@ test_matrix_omp_status_row_bounds_bare_composer
 test_matrix_codex_idle_starfield_furniture
 test_matrix_pi_separated_needs_identity
 test_matrix_pi_dollar_status_footer_is_empty
+test_matrix_pi_table_above_composer
+test_matrix_pi_incomplete_box_at_or_below_composer
 test_matrix_opencode_leftbar_signals
 test_matrix_grok_titled_bottom_border
 test_matrix_claude_titled_top_rule
