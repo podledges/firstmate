@@ -801,6 +801,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap]
   local top_inner top_spaces='' geometry_check=0 geometry_ambiguous=0
   local content_inner content_spaces bottom_inner bottom_spaces glyph
   local current_indent='' current_family='' row=0 top=-1 valid=0 content_rows=0
+  local grid_above=1 ascii_tail=0
   # Complete-box results: the box containing the cursor (cursor mode) or the
   # bottom-most complete box (no cursor).
   FM_COMPOSER_SCAN_BOX_TOP=-1
@@ -950,6 +951,8 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap]
       FM_COMPOSER_SCAN_INCOMPLETE_BOX_END=-1
       current_family=$family
       current_indent=$indent
+      ascii_tail=0
+      [ "$family" != ascii ] || ascii_tail=$grid_above
       valid=1
       content_rows=0
       box_glyph_row=-1
@@ -1055,9 +1058,19 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap]
             fi
           fi
           ;;
-        *) valid=0 ;;
+        *)
+          valid=0
+          if [ "$ascii_tail" = 1 ] && [ "$row" -eq "$((top + 1))" ]; then
+            FM_COMPOSER_SCAN_INCOMPLETE_BOX_END=$top
+            top=-1
+          fi
+          ;;
       esac
     fi
+    case "$trimmed" in
+      '|'*'|') grid_above=1 ;;
+      *) grid_above=0 ;;
+    esac
     row=$((row + 1))
   done <<EOF
 $pane

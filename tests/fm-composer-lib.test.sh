@@ -675,7 +675,7 @@ test_matrix_pi_table_above_composer() {
   # accept as box content, so a fully closed table still counts as an
   # incomplete box. It used to hide the live composer underneath it.
   local pi_idle pi_working none rule blank typed footer table cut nested
-  local name above screen
+  local ascii_odd ascii_cut ascii_rule ascii_below name above screen
   pi_idle=$(printf 'pi\tidle'); pi_working=$(printf 'pi\tworking'); none=$(printf 'zsh\t')
   rule='────────────────────────'
   blank="$rule"$'\n\n'"$rule"
@@ -684,12 +684,20 @@ test_matrix_pi_table_above_composer() {
   table=$' ┌──────┬─────────┐\n │ Item │ State   │\n ├──────┼─────────┤\n │ one  │ ready   │\n ├──────┼─────────┤\n │ two  │ waiting │\n └──────┴─────────┘'
   cut=$' │ one  │ ready   │\n ├──────┼─────────┤\n │ two  │ waiting │\n └──────┴─────────┘'
   nested=$' - ┌──────┬─────────┐\n   │ Item │ State   │\n   ├──────┼─────────┤\n   │ one  │ ready   │\n   └──────┴─────────┘'
+  ascii_odd=$' +------+\n | h    |\n +------+\n | a    |\n +------+'
+  ascii_cut=$' | a    |\n +------+'
+  ascii_rule=' +------+'
+  ascii_below="$table"$'\n\n'"$ascii_odd"
 
-  for name in table cut nested; do
+  for name in table cut nested ascii-odd ascii-cut ascii-rule ascii-below; do
     case "$name" in
       table) above=$table ;;
       cut) above=$cut ;;
       nested) above=$nested ;;
+      ascii-odd) above=$ascii_odd ;;
+      ascii-cut) above=$ascii_cut ;;
+      ascii-rule) above=$ascii_rule ;;
+      ascii-below) above=$ascii_below ;;
     esac
     above="$above"$'\n\n Done.\n\n'
     screen="$above$blank$footer"
@@ -726,7 +734,9 @@ test_matrix_pi_incomplete_box_at_or_below_composer() {
     $'╭────────────────────────╮\n│ clipped live draft     │' \
     $'╭────────────────────────╮' \
     $'│ clipped live draft     │\n╰────────────────────────╯' \
-    $'╰────────────────────────╯'; do
+    $'╰────────────────────────╯' \
+    $'+------------------------+\n| clipped live draft     |' \
+    $'| clipped live draft     |\n+------------------------+'; do
     screen="$table$pair"$'\n'"$below"
     assert_screen "table above, incomplete box below" unknown "$CAPS_STYLED" "$screen" '' "$pi_idle"
   done
@@ -737,6 +747,8 @@ test_matrix_pi_incomplete_box_at_or_below_composer() {
   # below it.
   screen="$table$rule"$'\n╭──────────╮\n'"$rule"
   assert_screen "incomplete box inside the input area" unknown "$CAPS_STYLED" "$screen" '' "$pi_idle"
+  screen="$table$rule"$'\n+----------+\n'"$rule"
+  assert_screen "incomplete ASCII box inside the input area" unknown "$CAPS_STYLED" "$screen" '' "$pi_idle"
   screen=$'╭────────────────────────╮\n'"$pair"$'\n╰────────────────────────╯'
   assert_screen "box around the pair" unknown "$CAPS_STYLED" "$screen" '' "$pi_idle"
   assert_screen "box around the pair on tmux" unknown "$CAPS_TMUX" "$screen" 2 "$pi_idle"
