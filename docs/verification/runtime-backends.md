@@ -854,7 +854,7 @@ Verified on 2027-01-01 on Linux (WSL) against pi 1.10.0 in an isolated tmux 3.6a
 Pi renders a Markdown table with box-drawing borders and a `├─┼─┤` divider between every row.
 The box scan accepts only side-bordered rows as box content, so it treats a closed table, or the closing border of one cut off by the top of the screen, as an incomplete box.
 An incomplete box that closed above Pi's separator pair does not hide that pair; one that is still open, or that closes at or below the pair's opening rule, still reads `unknown`.
-The pair must also have two rules of the same width and no rule-led row beneath it, because a scrolled draft (`↓ N more` in the bottom rule) or a dash line typed into a draft can otherwise leave a blank pair beside unsent text.
+Looking past such a box also requires the pair to have two rules of the same width and no rule-led row beneath it, because a scrolled draft (`↓ N more` in the bottom rule) or a dash line typed into a draft can otherwise leave a blank pair beside unsent text.
 
 ```sh
 tests/fm-composer-pi-table-live-e2e.test.sh

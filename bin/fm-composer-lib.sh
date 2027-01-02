@@ -1060,6 +1060,9 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap]
           ;;
         *)
           valid=0
+          # An ASCII `+…+` row is either border, so a finished grid's last rule
+          # reads as a new top. One that follows a `|…|` row (or leads the
+          # screen) with no side row directly under it closed that grid.
           if [ "$ascii_tail" = 1 ] && [ "$row" -eq "$((top + 1))" ]; then
             FM_COMPOSER_SCAN_INCOMPLETE_BOX_END=$top
             top=-1
