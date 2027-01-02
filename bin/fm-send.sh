@@ -11,6 +11,9 @@
 # before anything is marked, recorded, or typed, because an empty marked
 # secondmate request delivers only marker and correlation bytes and leaves the
 # parent waiting on a reply to nothing.
+# An unrecognised leading "--" flag is likewise refused, naming only the flag,
+# before anything is delivered, recorded, or resolved. Text that itself starts
+# with "--" cannot be sent; text starting with a single "-" is ordinary text.
 # Special keys instead of text: fm-send.sh <target> --key Enter
 # Key support is backend-specific: tmux/herdr support Escape, Enter, and C-c;
 # Orca currently supports Enter and C-c only, and rejects Escape.
@@ -493,7 +496,8 @@ fi
 
 # Collect --resolve-key flags (answerer-closes; see the header contract). They
 # must precede --key or the message text; everything after the last flag is the
-# message exactly as before, so ordinary sends are byte-identical.
+# message exactly as before, so ordinary sends are byte-identical. Any other
+# leading "--" word is refused rather than delivered as that message.
 RESOLVE_KEYS=
 FIRE_AND_FORGET_ID=
 fm_send_add_resolve_key() { # <key>
@@ -545,6 +549,11 @@ while :; do
     }
     FIRE_AND_FORGET_ID=${1#--fire-and-forget=}
     shift
+    ;;
+  --key) break ;;
+  --*)
+    echo "error: unrecognised flag '${1%%[[:space:]=]*}'; nothing was sent, recorded, or resolved. fm-send has no way to send text that starts with '--', so reword it if it is message text." >&2
+    exit 1
     ;;
   *) break ;;
   esac

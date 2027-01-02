@@ -25,7 +25,8 @@
 #   6. A remote secondmate answer differs only at the transport layer: the
 #      message crosses the stubbed ssh transport while the close is the same
 #      local ledger append; a failed transport closes nothing.
-#   7. Flag misuse (--key, empty message, explicit backend target) refuses.
+#   7. Flag misuse (--key, empty message, explicit backend target) refuses, as
+#      does an unrecognised leading flag, which delivers and closes nothing.
 #   8. A reserved pending-reply-* decision actually closes through --resolve-key
 #      (the operator path the OPEN DECISIONS hint names), while an unrelated
 #      writer's answered: note still cannot hijack or clear that key. A reserved
@@ -115,6 +116,47 @@ setup_home() {  # <name> -> echoes a fresh home dir with an empty state/
 
 drain_out() {  # <home>
   FM_STATE_OVERRIDE="$1/state" "$DRAIN" 2>/dev/null
+}
+
+test_unknown_leading_flag_refuses_before_send() {
+  local dir fb log home rc err shape resolve before
+  local -a args
+  dir="$TMP_ROOT/unknown-flag"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); log="$dir/send.log"; err="$dir/send.err"
+  home=$(setup_home unknown-flag)
+  fm_write_meta "$home/state/t1.meta" "window=sess:fm-t1" "kind=ship"
+  printf 'needs-decision [key=api-shape]: pick REST or RPC\n' > "$home/state/t1.status"
+  before=$(cat "$home/state/t1.status")
+
+  for shape in split joined equals; do
+    for resolve in with without; do
+      args=(t1)
+      [ "$resolve" = without ] || args+=(--resolve-key api-shape)
+      case "$shape" in
+        split) args+=(--file /path/to/x.txt) ;;
+        joined) args+=("--file /path/to/x.txt") ;;
+        equals) args+=(--file=/path/to/x.txt) ;;
+      esac
+      : > "$log"
+      env PATH="$fb:$PATH" \
+        FM_ROOT_OVERRIDE="$home" FM_HOME="$home" FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
+        "$SEND" "${args[@]}" >/dev/null 2>"$err"; rc=$?
+      expect_code 1 "$rc" "an unknown flag ($shape, $resolve --resolve-key) should refuse"
+      assert_contains "$(cat "$err")" "unrecognised flag '--file';" "the error should name the flag ($shape, $resolve)"
+      assert_not_contains "$(cat "$err")" "/path/to/x.txt" "the error should not echo the message ($shape, $resolve)"
+      [ ! -s "$log" ] || fail "an unknown flag typed into the terminal ($shape, $resolve): $(cat "$log")"
+      [ ! -e "$home/state/t1.inbox" ] || fail "an unknown flag recorded an inbox message ($shape, $resolve)"
+      [ ! -e "$home/state/send-queue" ] || fail "an unknown flag queued a send ($shape, $resolve)"
+      [ "$(cat "$home/state/t1.status")" = "$before" ] \
+        || fail "an unknown flag changed the decision ledger ($shape, $resolve): $(cat "$home/state/t1.status")"
+    done
+  done
+
+  run_send "$fb" "$home" "$log" t1 "- a bullet stays message text"; rc=$?
+  expect_code 0 "$rc" "text starting with a single dash should still be delivered"
+  grep -qF -- "- a bullet stays message text" "$home/state/t1.inbox/001.msg" \
+    || fail "the single-dash text did not reach the inbox record"
+  pass "fm-send: an unknown leading flag refuses, delivers nothing, and closes no decision; single-dash text still sends"
 }
 
 test_answer_send_closes_open_decision() {
@@ -921,6 +963,7 @@ test_remote_secondmate_answer_closes_locally
 test_remote_reply_corr_tag_does_not_block_resolve_key
 test_remote_transport_failure_does_not_close
 test_flag_misuse_refuses
+test_unknown_leading_flag_refuses_before_send
 test_reserved_pending_reply_key_closes_through_resolve_key
 test_unrelated_writer_cannot_close_or_hijack_reserved_key
 test_unclosable_reserved_key_refuses_before_send
