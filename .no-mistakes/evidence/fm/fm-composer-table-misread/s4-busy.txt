@@ -1,0 +1,40 @@
+### table on screen while pi is still working
+ ▀▀█  v1.10.0
+ █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more
+ Press ctrl+o to show full startup help and loaded resources.
+ Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.
+[Extensions]
+  herdr-agent-state.ts
+ SHOW-SLOW
+ ┌────────┬───────┐
+ │ Item   │ State │
+ ├────────┼───────┤
+ │ item 0 │ ready │
+ ├────────┼───────┤
+ │ item 1 │ ready │
+ ├────────┼───────┤
+ │ item 2 │ ready │
+ └────────┴───────┘
+ Done.
+── ⠦ Working ─────────────────────────────────────────────────────────────────────────────────
+──────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/fm-lab.1ztzgP/work
+1.0%/128k (auto)                                                                     lab-model
+herdr agent: pi working
+guard target=composer-unknown
+$ fm-send.sh fm-busy 'note for busy'   [target 0cd08e6e]
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fm-lab.1ztzgP
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+fm-send: doorbell deferred without input because the pane is focused or its composer is not affirmatively empty; the steer is durably recorded at /tmp/fm-lab.1ztzgP/state/busy.inbox/001.msg and the watcher will re-ring
+exit=0
+pending: 001.msg  | handled: 
+--- screen after send
+ ├────────┼───────┤
+ │ item 2 │ ready │
+ └────────┴───────┘
+ Done.
+── ⠹ Working ─────────────────────────────────────────────────────────────────────────────────
+──────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/fm-lab.1ztzgP/work
+1.0%/128k (auto)                                                                     lab-model
+doorbell typed on screen: 0  model requests caused by send: 0

@@ -1,0 +1,41 @@
+### a finished worker with a table: note saved but not rung by the base code, then the watcher runs
+guard base=composer-unknown  target=safe
+$ fm-send.sh fm-watch 'note saved while the reminder was deferred'   [base 2c396ed1]
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fm-lab.1ztzgP
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+fm-send: doorbell deferred without input because the pane is focused or its composer is not affirmatively empty; the steer is durably recorded at /tmp/fm-lab.1ztzgP/state/watch.inbox/001.msg and the watcher will re-ring
+exit=0
+pending: 001.msg  | handled: 
+(watcher re-armed with the wake queue cleared between wakes, as a supervisor does)
+$ fm-watch.sh  [base 2c396ed1] for up to 45s
+  watcher exit=0 stale: fm-lab-pitable-1209561-18879:w6:p1 
+  watcher exit=0 stale: fm-lab-pitable-1209561-18879:wB:p1 
+  watcher exit=0 stale: fm-lab-pitable-1209561-18879:wA:p1 
+  watcher exit=0 stale: fm-lab-pitable-1209561-18879:wC:p1 
+  watcher exit=124 
+pending: 001.msg  | handled: 
+[2027-01-02T00:24:46+0000] steer-inbox delivery attempt: watch 001.msg result=1
+$ fm-watch.sh  [target 0cd08e6e] for up to 45s
+  watcher exit=0 stale: fm-lab-pitable-1209561-18879:wC:p1 
+pending:  | handled: 001.msg 
+[2027-01-02T00:25:06+0000] steer-inbox delivery attempt: watch 001.msg result=0
+ │ item 2 │ ready │
+ └────────┴───────┘
+ Done.
+ : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'watch.inbox' steering
+ inbox, read and act on each in numeric order, then mv each into its handled/.
+ $ for f in "$FM_TASK_INBOX"/*.msg; do cat "$f"; mv "$f" "$FM_TASK_INBOX/handled/"; done
+ schema=fm-task-inbox.v1
+ at=2027-01-02T00:21:58Z
+ --
+ note saved while the reminder was deferred
+ Took 0.0s
+ Handled the instruction.
+──────────────────────────────────────────────────────────────────────────────────────────────
+──────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/fm-lab.1ztzgP/work
+1.1%/128k (auto)                                                                     lab-model
+draft: pending: 001.msg  | handled:  | doorbell on screen: 0
+dash: pending: 001.msg  | handled:  | doorbell on screen: 0
+full: pending: 001.msg  | handled:  | doorbell on screen: 0
+scroll2: pending: 001.msg  | handled:  | doorbell on screen: 0

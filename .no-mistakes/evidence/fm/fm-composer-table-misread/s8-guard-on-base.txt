@@ -1,0 +1,48 @@
+# the new live guard run against the base 2c396ed1 library
+#   
+#    ▀▀█  v1.10.0
+#    █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash ·
+#    ctrl+o more
+#    Press ctrl+o to show full startup help and loaded resources.
+#   
+#    Pi can explain its own features and look up its docs. Ask it how to use or
+#    extend Pi.
+#   
+#   
+#    show a table
+#   
+#   
+#    ┌────────┬───────┐
+#    │ Item   │ State │
+#    ├────────┼───────┤
+#    │ item 0 │ ready │
+#    ├────────┼───────┤
+#    │ item 1 │ ready │
+#    ├────────┼───────┤
+#    │ item 2 │ ready │
+#    ├────────┼───────┤
+#    │ item 3 │ ready │
+#    └────────┴───────┘
+#   
+#    Done.
+#   
+#    Warning: No models available. Use /login to log into a provider via OAuth or
+#    API key. See:
+#    
+#    ~/.npm-global/lib/node_modules/@earendil-works/pi-coding-agent/docs
+#    /providers.md
+#    
+#    ~/.npm-global/lib/node_modules/@earendil-works/pi-coding-agent/docs
+#    /models.md
+#   
+#    Warning: tmux extended-keys is off. Modified Enter keys may not work. Add `set
+#    -g extended-keys on` to ~/.tmux.conf and restart tmux.
+#   
+#   
+#   ────────────────────────────────────────────────────────────────────────────────
+#    
+#   ────────────────────────────────────────────────────────────────────────────────
+#   /tmp/fm-pi-table-live.iL1ylU/work
+#   0.0%/0 (auto)                                                            unknown
+not ok - pi (1.10.0): whole-table above an idle composer read unknown, expected empty
+exit=1

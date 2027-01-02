@@ -1,0 +1,56 @@
+session=fm-lab-pitable-1209561-18879  pi 1.10.0  herdr 0.8.2
+### worker finished; last reply holds a box-drawn table
+  herdr-agent-state.ts
+ SHOW-BOX
+ ┌────────┬───────┐
+ │ Item   │ State │
+ ├────────┼───────┤
+ │ item 0 │ ready │
+ ├────────┼───────┤
+ │ item 1 │ ready │
+ ├────────┼───────┤
+ │ item 2 │ ready │
+ └────────┴───────┘
+ Done.
+──────────────────────────────────────────────────────────────────────────────────────────────
+──────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/fm-lab.1ztzgP/work
+1.1%/128k (auto)                                                                     lab-model
+guard base=composer-unknown  target=safe
+$ fm-send.sh fm-box 'please run the release checklist'   [base 2c396ed1]
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fm-lab.1ztzgP
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  This is a supervision warning only; the requested message WILL still be sent or durably deferred.
+●  repair a missing or failed watcher cycle with the Pi tool fm_watch_arm_pi, or restart Pi with -e /tmp/fm-lab.1ztzgP/base/.pi/extensions/fm-primary-turnend-guard.ts -e /tmp/fm-lab.1ztzgP/base/.pi/extensions/fm-primary-pi-watch.ts if the extensions are not loaded.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+fm-send: doorbell deferred without input because the pane is focused or its composer is not affirmatively empty; the steer is durably recorded at /tmp/fm-lab.1ztzgP/state/box.inbox/001.msg and the watcher will re-ring
+exit=0
+pending: 001.msg  | handled: 
+$ fm-send.sh fm-box 'second note: report back when done'   [target 0cd08e6e]
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fm-lab.1ztzgP
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+exit=0
+pending:  | handled: 001.msg 002.msg 
+ │ item 1 │ ready │
+ ├────────┼───────┤
+ │ item 2 │ ready │
+ └────────┴───────┘
+ Done.
+ : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'box.inbox' steering
+ inbox, read and act on each in numeric order, then mv each into its handled/.
+ $ for f in "$FM_TASK_INBOX"/*.msg; do cat "$f"; mv "$f" "$FM_TASK_INBOX/handled/"; done
+ ... (2 earlier lines, ctrl+o to expand)
+ --
+ please run the release checklistschema=fm-task-inbox.v1
+ at=2027-01-02T00:19:03Z
+ --
+ second note: report back when done
+ Took 0.0s
+ Handled the instruction.
+──────────────────────────────────────────────────────────────────────────────────────────────
+──────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/fm-lab.1ztzgP/work
+1.2%/128k (auto)                                                                     lab-model

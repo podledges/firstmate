@@ -1,0 +1,29 @@
+### draft: unsent text under a table
+ │ Item   │ State │
+ ├────────┼───────┤
+ │ item 0 │ ready │
+ ├────────┼───────┤
+ │ item 1 │ ready │
+ ├────────┼───────┤
+ │ item 2 │ ready │
+ └────────┴───────┘
+ Done.
+──────────────────────────────────────────────────────────────────────────────────────────────
+half-typed operator draft
+──────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/fm-lab.1ztzgP/work
+1.1%/128k (auto)                                                                     lab-model
+guard target=composer-pending
+$ fm-send.sh fm-draft 'note while a draft is pending'   [target 0cd08e6e]
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fm-lab.1ztzgP
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+fm-send: doorbell deferred without input because the pane is focused or its composer is not affirmatively empty; the steer is durably recorded at /tmp/fm-lab.1ztzgP/state/draft.inbox/001.msg and the watcher will re-ring
+exit=0
+pending: 001.msg  | handled: 
+ Done.
+──────────────────────────────────────────────────────────────────────────────────────────────
+half-typed operator draft
+──────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/fm-lab.1ztzgP/work
+1.1%/128k (auto)                                                                     lab-model
+model requests caused by send: 0

@@ -1,0 +1,45 @@
+### grid: idle worker
+ █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more
+ Press ctrl+o to show full startup help and loaded resources.
+ Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.
+[Extensions]
+  herdr-agent-state.ts
+ SHOW-GRID
+ ```
+   +------+
+   | h    |
+   +------+
+   | a    |
+   +------+
+ ```
+ Done.
+──────────────────────────────────────────────────────────────────────────────────────────────
+──────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/fm-lab.1ztzgP/work
+1.1%/128k (auto)                                                                     lab-model
+guard base=composer-unknown  target=safe
+$ fm-send.sh fm-grid 'first grid note'   [base 2c396ed1]
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fm-lab.1ztzgP
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+fm-send: doorbell deferred without input because the pane is focused or its composer is not affirmatively empty; the steer is durably recorded at /tmp/fm-lab.1ztzgP/state/grid.inbox/001.msg and the watcher will re-ring
+exit=0
+pending: 001.msg  | handled: 
+$ fm-send.sh fm-grid 'second grid note'   [target 0cd08e6e]
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fm-lab.1ztzgP
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+exit=0
+pending:  | handled: 001.msg 002.msg 
+ inbox, read and act on each in numeric order, then mv each into its handled/.
+ $ for f in "$FM_TASK_INBOX"/*.msg; do cat "$f"; mv "$f" "$FM_TASK_INBOX/handled/"; done
+ ... (2 earlier lines, ctrl+o to expand)
+ --
+ first grid noteschema=fm-task-inbox.v1
+ at=2027-01-02T00:19:52Z
+ --
+ second grid note
+ Took 0.0s
+ Handled the instruction.
+──────────────────────────────────────────────────────────────────────────────────────────────
+──────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/fm-lab.1ztzgP/work
+1.1%/128k (auto)                                                                     lab-model

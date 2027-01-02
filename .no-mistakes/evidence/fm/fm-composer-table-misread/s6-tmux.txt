@@ -1,0 +1,69 @@
+### tmux backend, pi 1.10.0, tmux 3.6a
+--- SHOW-BOX idle
+ │ item 1 │ ready │
+ ├────────┼───────┤
+ │ item 2 │ ready │
+ └────────┴───────┘
+ Done.
+────────────────────────────────────────────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/fm-lab.1ztzgP/work
+1.1%/128k (auto)                                                                           lab-model
+guard base=safe  target=safe
+$ fm-send.sh fm-tm 'tmux SHOW-BOX first'   [base 2c396ed1]
+pending:  | handled: 001.msg 
+$ fm-send.sh fm-tm 'tmux SHOW-BOX second'   [target 0cd08e6e]
+pending:  | handled: 001.msg 002.msg 
+ Handled the instruction.
+ tmux SHOW-BOX second
+ Handled the instruction.
+--- SHOW-GRID idle
+   +------+
+   | a    |
+   +------+
+ ```
+ Done.
+────────────────────────────────────────────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/fm-lab.1ztzgP/work
+1.2%/128k (auto)                                                                           lab-model
+guard base=composer-unknown  target=safe
+$ fm-send.sh fm-tm 'tmux SHOW-GRID first'   [base 2c396ed1]
+fm-send: doorbell deferred without input because the pane is focused or its composer is not affirmatively empty; the steer is durably recorded at /tmp/fm-lab.1ztzgP/state/tm.inbox/003.msg and the watcher will re-ring
+pending: 003.msg  | handled: 001.msg 002.msg 
+$ fm-send.sh fm-tm 'tmux SHOW-GRID second'   [target 0cd08e6e]
+pending:  | handled: 001.msg 002.msg 003.msg 004.msg 
+ tmux SHOW-GRID firstschema=fm-task-inbox.v1
+ tmux SHOW-GRID second
+ Handled the instruction.
+--- SHOW-CUT idle
+ │ item 38 │ ready │
+ ├─────────┼───────┤
+ │ item 39 │ ready │
+ └─────────┴───────┘
+ Done.
+────────────────────────────────────────────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/fm-lab.1ztzgP/work
+1.5%/128k (auto)                                                                           lab-model
+guard base=safe  target=safe
+$ fm-send.sh fm-tm 'tmux SHOW-CUT first'   [base 2c396ed1]
+pending:  | handled: 001.msg 002.msg 003.msg 004.msg 005.msg 
+$ fm-send.sh fm-tm 'tmux SHOW-CUT second'   [target 0cd08e6e]
+pending:  | handled: 001.msg 002.msg 003.msg 004.msg 005.msg 006.msg 
+ Handled the instruction.
+ tmux SHOW-CUT second
+ Handled the instruction.
+--- draft under a table
+ └────────┴───────┘
+ Done.
+────────────────────────────────────────────────────────────────────────────────────────────────────
+unsent tmux draft
+────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/fm-lab.1ztzgP/work
+1.6%/128k (auto)                                                                           lab-model
+guard target=composer-pending
+$ fm-send.sh fm-tm 'tmux note during draft'   [target 0cd08e6e]
+fm-send: doorbell deferred without input because the pane is focused or its composer is not affirmatively empty; the steer is durably recorded at /tmp/fm-lab.1ztzgP/state/tm.inbox/007.msg and the watcher will re-ring
+pending: 007.msg  | handled: 001.msg 002.msg 003.msg 004.msg 005.msg 006.msg 
+draft row after send: unsent tmux draft
